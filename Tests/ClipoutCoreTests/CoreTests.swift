@@ -453,8 +453,9 @@ func languageTextIsNotASecret(_ text: String) {
     #expect(LiveCheck.matches("Ich habe zwei Dateien hinzugefügt", sentence))    // full stop at the end doesn't count
     #expect(LiveCheck.matches("Ich bin aus Deutschland gekommen und wollte bummeln",
                               "Ich bin aus Deutschland gekommen und wollte bummeln."))
-    #expect(!LiveCheck.matches("Ich habe zwei, Dateien hinzugefügt.", sentence))  // a comma inside does
-    #expect(!LiveCheck.matches("ich habe zwei Dateien hinzugefügt.", sentence))   // capital letter
+    #expect(LiveCheck.matches("Ich habe zwei, Dateien hinzugefügt.", sentence))   // nor do commas
+    #expect(!LiveCheck.matches("Ich habe drei Dateien hinzugefügt.", sentence))   // words do
+    #expect(LiveCheck.matches("ich habe zwei dateien hinzugefügt", sentence))     // capitals don't count
     #expect(!LiveCheck.matches("Ich habe zwei Dateien hinzugefugt.", sentence))   // umlaut
 }
 
@@ -505,7 +506,18 @@ func languageTextIsNotASecret(_ text: String) {
     let reply = #"{"korrekt": false, "satz": "Ja, ich habe die Nachrichten gelesen.", "text": "", "tipp": "", "tags": []}"#
     #expect(LiveCheck.parse(reply, original: "ja, ich habe die Nachrichten gelesen", date: "x") == .correct)
     #expect(LiveCheck.onlyTrifles("Ja, ich komme.", "ja, ich komme"))
-    #expect(!LiveCheck.onlyTrifles("Ja, ich komme.", "ja ich komme"))          // a comma counts
+    #expect(LiveCheck.onlyTrifles("Ja, ich komme.", "ja ich komme"))           // commas don't count
+    #expect(LiveCheck.onlyTrifles("Eigentlich wollte ich aufräumen, aber ich habe rumgegammelt.",
+                                  "Eigentlich wollte ich aufräumen aber ich habe rumgegammelt"))
+    #expect(LiveCheck.onlyTrifles("Wie geht's?", "wie geht's"))
+    // A typed hyphen for Claude's dash; hyphens inside words are trifles too.
+    #expect(LiveCheck.matches("Das Geschirr - das habe ich zu lange stehen lassen.",
+                              "Das Geschirr – das habe ich zu lange stehen lassen."))
+    #expect(LiveCheck.matches("Welches KI Modell passt?", "Welches KI-Modell passt?"))
+    #expect(!LiveCheck.matches("Welches KI Modelle passt?", "Welches KI-Modell passt?"))
+    // Symbols and emoji don't count; numbers and umlauts do.
+    #expect(LiveCheck.matches("Das kostet 840 € 😅 (pro Monat)!", "„Das kostet 840 Euro pro Monat“".replacingOccurrences(of: "Euro ", with: "")))
+    #expect(!LiveCheck.matches("Das kostet 480 € pro Monat.", "Das kostet 840 € pro Monat."))
     #expect(!LiveCheck.onlyTrifles("Ich finde die Wahlen interessant.", "Ich finde der Wahlen interessant."))
 }
 
@@ -514,4 +526,14 @@ func languageTextIsNotASecret(_ text: String) {
     #expect(LiveCheck.onlyTrifles("In Spanien hat Pedro Sánchez verloren.", "in Spanien hat Pedro Sanchez verloren"))
     #expect(!LiveCheck.matches("Ich habe es hinzugefugt.", "Ich habe es hinzugefügt."))
     #expect(!LiveCheck.matches("Ich weiss es.", "Ich weiß es."))
+}
+
+@Test func practiceSaysWhatIsMissing() {
+    let sentence = "Ja, ich weiß nicht genau, wie man das auf Deutsch sagt, aber meistens groove ich ein bisschen mit."
+    let missing = LiveCheck.difference("Ja, ich weiß nicht genau, wie man das auf Deutsch sagt, aber meistens groove ich", sentence)
+    #expect(missing.missing == ["ein bisschen mit"] && missing.extra.isEmpty && missing.changed.isEmpty)
+    let changed = LiveCheck.difference("aber meistens vibe ich ein bisschen mit", "aber meistens groove ich ein bisschen mit.")
+    #expect(changed.changed.map { [$0.wrote, $0.should] } == [["vibe", "groove"]])
+    let extra = LiveCheck.difference("Das habe ich zu zu lange stehen lassen", "Das habe ich zu lange stehen lassen.")
+    #expect(extra.extra == ["zu"] && extra.missing.isEmpty)
 }

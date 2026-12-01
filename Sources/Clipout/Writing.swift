@@ -36,6 +36,8 @@ struct WritingLine: Codable, Identifiable, Equatable {
     var collapsed = false
     /// What you wrote, once the line holds the corrected sentence.
     var original: String?
+    /// Which AI checked the line, e.g. "Claude (opus-5-5)".
+    var checkedBy: String?
 
     init(kind: Kind = .text, text: String = "") {
         self.kind = kind
@@ -59,6 +61,7 @@ struct WritingLine: Codable, Identifiable, Equatable {
         checkedAt = try c.decodeIfPresent(Date.self, forKey: .checkedAt)
         collapsed = try c.decodeIfPresent(Bool.self, forKey: .collapsed) ?? false
         original = try c.decodeIfPresent(String.self, forKey: .original)
+        checkedBy = try c.decodeIfPresent(String.self, forKey: .checkedBy)
     }
 
     var row: CorrectionRow? {
@@ -104,6 +107,8 @@ final class WritingModel: ObservableObject {
     @Published private(set) var sending: Set<UUID> = []
     /// What you are typing in each practice line (not saved).
     @Published var drafts: [UUID: String] = [:]
+    /// What the last wrong practice try got wrong, by line (not saved).
+    @Published private(set) var hints: [UUID: LiveCheck.Difference] = [:]
     @Published var showingStats = false
     /// The line whose cards are shown before sending.
     @Published var previewing: UUID?
@@ -285,13 +290,16 @@ final class WritingModel: ObservableObject {
         let text = doc.lines[index].text.trimmingCharacters(in: .whitespaces)
         let before = doc.lines[..<index].map(\.text)
         tasks[id]?.cancel()
+        hints[id] = nil
         checking.insert(id)
         withLine(id) { $0.error = nil }
         tasks[id] = Task { [weak self] in
             var result: LineCheck?
             var failure: String?
+            var by: String?
             do {
-                let reply = try await WritingAI.check(line: text, before: before)
+                let (reply, checker) = try await WritingAI.check(line: text, before: before)
+                by = checker
                 result = LiveCheck.parse(reply, original: text,
                                          date: Date().formatted(.iso8601.year().month().day()))
                 if result == nil { failure = L("Die Antwort der KI war nicht lesbar.") }
@@ -308,6 +316,7 @@ final class WritingModel: ObservableObject {
                 line.practiced = false
                 line.collapsed = false
                 line.original = nil
+                if let by { line.checkedBy = by }
                 if line.firstCheck == nil, let result {
                     line.firstCheck = result
                     line.checkedAt = Date()
@@ -394,6 +403,7 @@ final class WritingModel: ObservableObject {
         let right = LiveCheck.matches(attempt, sentence)
         withLine(id) { line in
             if right {
+                hints[id] = nil
                 line.practiced = true
                 // The line now holds the right sentence; checked already, so
                 // leaving it doesn't ask the AI again.
@@ -401,6 +411,7 @@ final class WritingModel: ObservableObject {
                 line.text = sentence
                 line.checkedText = sentence
             } else {
+                hints[id] = LiveCheck.difference(attempt, sentence)
                 line.attempts.append(attempt)
             }
         }
@@ -894,7 +905,7 @@ struct WritingView: View {
                             .allowsHitTesting(!hidden)
                             .animation(.easeInOut(duration: 0.25), value: hidden)
                         PracticeView(line: line, sentence: sentence, draft: model.draft(of: line.id),
-                                     focus: $practiceFocus) {
+                                     hint: model.hints[line.id], focus: $practiceFocus) {
                             withAnimation(.spring(duration: 0.35)) {
                                 if model.practice(line.id) {
                                     // On to the line below, if there is one: no new line.
@@ -1179,10 +1190,34 @@ private struct PracticeView: View {
     let line: WritingLine
     let sentence: String
     @Binding var draft: String
+    /// What the last wrong try got wrong.
+    let hint: LiveCheck.Difference?
     var focus: FocusState<UUID?>.Binding
     let submit: () -> Void
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            practice
+            if !line.practiced, let hint, !hintText(hint).isEmpty {
+                Label(hintText(hint), systemImage: "lightbulb.fill")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+                    .padding(.leading, 24)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    /// "Es fehlt: „ein bisschen mit“ · Statt „vibe“: „groove“"
+    private func hintText(_ hint: LiveCheck.Difference) -> String {
+        (hint.changed.map { L("Statt „%@“: „%@“", $0.wrote, $0.should) }
+            + hint.missing.map { L("Es fehlt: „%@“", $0) }
+            + hint.extra.map { L("Zu viel: „%@“", $0) })
+            .joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var practice: some View {
         Group {
             if line.practiced {
                 Label(line.attempts.isEmpty ? L("Richtig!") : (line.attempts.count == 1 ? L("Richtig! Nach 1 Fehlversuch.")
@@ -1276,6 +1311,9 @@ private struct CorrectionCard: View {
                 VStack(alignment: .leading, spacing: 6) {
                     if let row {
                         CorrectionRowView(row: row, off: line.off, toggle: toggle)
+                        if let by = line.checkedBy {
+                            Text(L("geprüft von %@", by)).font(.caption2).foregroundStyle(.tertiary)
+                        }
                     } else {
                         Text(sentence).font(.system(size: 14, weight: .medium))
                         if let original = line.original {
@@ -1283,6 +1321,9 @@ private struct CorrectionCard: View {
                         }
                         Text(L("Korrigiert, aber ohne Lücke: daraus wird keine Karte."))
                             .font(.caption).foregroundStyle(.secondary)
+                        if let by = line.checkedBy {
+                            Text(L("geprüft von %@", by)).font(.caption2).foregroundStyle(.tertiary)
+                        }
                     }
                 }
                 .transition(.opacity)

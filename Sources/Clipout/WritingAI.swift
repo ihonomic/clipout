@@ -17,14 +17,17 @@ enum WritingAI {
         }
     }
 
-    static func check(line: String, before: [String]) async throws -> String {
+    /// The reply and who wrote it ("Claude (opus-5-5)", "Ollama (qwen3:14b)").
+    static func check(line: String, before: [String]) async throws -> (reply: String, by: String) {
         let system = LiveCheck.systemPrompt(learn: L10n.languageName(Prefs.sourceLang),
                                             mine: L10n.languageName(Prefs.targetLang))
         let user = LiveCheck.userPrompt(line: line, before: before)
         if Prefs.writingEngine == "ollama" {
-            return try await ollama(system: system, user: user, model: Prefs.writingOllamaModel, json: true)
+            let model = Prefs.writingOllamaModel
+            return (try await ollama(system: system, user: user, model: model, json: true), "Ollama (\(model))")
         }
-        return try await claude(system: system, user: user)
+        let answer = try await claude(system: system, user: user)
+        return (answer.text, "Claude (\(answer.model))")
     }
 
     /// The AI's next turn in a conversation (plain text).
@@ -33,7 +36,7 @@ enum WritingAI {
         let user = Conversation.userPrompt(turns)
         let reply = Prefs.writingEngine == "ollama"
             ? try await ollama(system: system, user: user, model: Prefs.writingOllamaModel, json: false)
-            : try await claude(system: system, user: user)
+            : try await claude(system: system, user: user).text
         return Conversation.clean(reply)
     }
 
@@ -52,17 +55,23 @@ enum WritingAI {
         var is_error: Bool?
     }
 
-    private static func claude(system: String, user: String) async throws -> String {
+    /// The reply and the model that wrote it. Always Opus: whatever model
+    /// Claude Code is set to otherwise, corrections need the strongest.
+    private static func claude(system: String, user: String) async throws -> (text: String, model: String) {
         guard let path = claudePath else { throw Failure.noClaude }
         // No tools, no settings and no CLAUDE.md: only the instructions above.
-        let arguments = ["-p", "--output-format", "json", "--system-prompt", system,
+        let arguments = ["-p", "--model", "opus", "--output-format", "json", "--system-prompt", system,
                          "--setting-sources", "", "--tools", "", "--", user]
         let output = try await run(path, arguments)
         guard let answer = try? JSONDecoder().decode(ClaudeResult.self, from: output) else {
             throw Failure.claude(String(decoding: output.prefix(200), as: UTF8.self))
         }
         if answer.is_error == true { throw Failure.claude(answer.result ?? L("unbekannter Fehler")) }
-        return answer.result ?? ""
+        // modelUsage lists every model used; small helpers (haiku) aside, the main one.
+        let usage = (try? JSONSerialization.jsonObject(with: output) as? [String: Any])?["modelUsage"] as? [String: Any]
+        let models = (usage?.keys.sorted() ?? []).map { $0.replacingOccurrences(of: "claude-", with: "") }
+        let model = models.first { !$0.contains("haiku") } ?? models.first ?? "?"
+        return (answer.result ?? "", model)
     }
 
     private static func run(_ path: String, _ arguments: [String]) async throws -> Data {
