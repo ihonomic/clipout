@@ -1198,7 +1198,8 @@ private struct PracticeView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             practice
-            if !line.practiced, let hint, !hintText(hint).isEmpty {
+            // From the second wrong try on: the first one you work out alone.
+            if !line.practiced, line.attempts.count >= 2, let hint, !hintText(hint).isEmpty {
                 Label(hintText(hint), systemImage: "lightbulb.fill")
                     .font(.callout)
                     .foregroundStyle(.orange)
