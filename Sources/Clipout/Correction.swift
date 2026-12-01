@@ -37,23 +37,8 @@ final class CorrectionModel: ObservableObject {
         let rows = rowsToSend
         guard !rows.isEmpty, progress == nil else { return }
         result = nil
-        let deck = Prefs.correctionDeck
-        var notes: [(note: AnkiNote, media: [String])] = []
-        for (i, row) in rows.enumerated() {
-            var audio: String?
-            if Prefs.makeAudio {
-                progress = L("Audio %d von %d…", i + 1, rows.count)
-                let name = "clipout-\(UUID().uuidString.lowercased()).\(Prefs.audioExtension)"
-                if await controller.speech.makeAudio(row.sentence, language: Prefs.sourceLang,
-                                                     to: Paths.media.appendingPathComponent(name)) {
-                    audio = name
-                }
-            }
-            // Both kinds of card, gaps and whole sentence; Settings decides
-            // which one is active, the other is suspended after sending.
-            let gapNote = Corrections.note(for: row, deck: deck, audioFile: audio)
-            notes.append((gapNote, audio.map { [$0] } ?? []))
-            notes.append((Corrections.sentenceNote(from: gapNote), audio.map { [$0] } ?? []))
+        let notes = await correctionNotes(for: rows, controller: controller) { [weak self] i, n in
+            self?.progress = L("Audio %d von %d…", i, n)
         }
         progress = L("Wird an Anki gesendet…")
         let outcomes = await controller.anki.send(notes)
@@ -72,6 +57,33 @@ final class CorrectionModel: ObservableObject {
     }
 }
 
+/// The notes for corrected sentences: a gap note and a whole-sentence note
+/// each, with audio when it is switched on. Shared by the text correction
+/// and the writing editor, so both make the same cards.
+@MainActor
+func correctionNotes(for rows: [CorrectionRow], controller: AppController,
+                     progress: ((Int, Int) -> Void)? = nil) async -> [(note: AnkiNote, media: [String])] {
+    let deck = Prefs.correctionDeck
+    var notes: [(note: AnkiNote, media: [String])] = []
+    for (i, row) in rows.enumerated() {
+        var audio: String?
+        if Prefs.makeAudio {
+            progress?(i + 1, rows.count)
+            let name = "clipout-\(UUID().uuidString.lowercased()).\(Prefs.audioExtension)"
+            if await controller.speech.makeAudio(row.sentence, language: Prefs.sourceLang,
+                                                 to: Paths.media.appendingPathComponent(name)) {
+                audio = name
+            }
+        }
+        // Both kinds of card, gaps and whole sentence; Settings decides
+        // which one is active, the other is suspended after sending.
+        let gapNote = Corrections.note(for: row, deck: deck, audioFile: audio)
+        notes.append((gapNote, audio.map { [$0] } ?? []))
+        notes.append((Corrections.sentenceNote(from: gapNote), audio.map { [$0] } ?? []))
+    }
+    return notes
+}
+
 /// The instructions to give the AI together with your text. They follow the
 /// columns `Corrections.parse` reads.
 enum CorrectionPrompt {
@@ -81,15 +93,15 @@ enum CorrectionPrompt {
         let today = Date().formatted(.iso8601.year().month().day())
         if L10n.language == "de" {
             return """
-            Korrigiere meinen Text unten (Sprache: \(learn)). Gib danach jede Korrektur als Anki-Zeile aus, tabulatorgetrennt, ohne Kopfzeile, in einem Codeblock.
+            Korrigiere meinen Text unten (Sprache: \(learn)). Ich denke oft auf Englisch und übersetze wörtlich. Schreib deshalb jeden Satz so, wie ein Muttersprachler denselben Gedanken im Alltag wirklich sagen würde: idiomatisch, natürlich, B2-Niveau, gleiche Bedeutung. Nicht nur Fehler korrigieren: Wörtlich übersetzte oder steife Formulierungen ersetzt du durch die Ausdrücke, die Muttersprachler benutzen. Gib danach jede Korrektur als Anki-Zeile aus, tabulatorgetrennt, ohne Kopfzeile, in einem Codeblock.
 
-            Spalte 1 (Text): der korrigierte Satz. Jede Korrektur ist eine Cloze: {{c1::korrekte Form::Bedeutung auf \(mine) · Grammatikregel}}. Die Cloze ist so klein wie möglich, höchstens 3 Wörter: nur die Wörter, die falsch waren oder ihren Platz geändert haben; was schon richtig war, bleibt sichtbar. Ist der Fehler größer, kommt nur sein Kern in die Lücke (das Verb, die Präposition), der Rest steht korrigiert im Satz. Bei Wortstellungsfehlern nennt der Hinweis zusätzlich die Wörter der Lücke in der Grundform, alphabetisch: {{c1::Was heißt::what does … mean · heißen, was · W-Frage: Verb an Position 2}}.
-            Spalte 2 (Back Extra): Original: <mein Originalsatz><br>Tipp: (1) <Erklärung zu c1> (3) <Erklärung zu c3> – auf \(learn). Einfache, klare Begründung in ganzen Sätzen, nur für Lücken, bei denen der Hinweis in der Cloze nicht reicht; die Nummer ist die der Lücke. Braucht keine Lücke einen Tipp, entfällt „<br>Tipp: …“.
-            Spalte 3 (Satz): derselbe korrigierte Satz ohne Cloze-Markierungen.
+            Spalte 1 (Text): der Satz in der Muttersprachler-Version. Jeder wichtige Unterschied zu meinem Satz – ein Fehler oder eine Stelle, die ein Muttersprachler anders sagt – ist eine Cloze: {{c1::korrekte Form::Bedeutung auf \(mine) · Grammatikregel}}. Die Cloze ist so klein wie möglich, höchstens 3 Wörter: nur die Wörter, die falsch waren oder ihren Platz geändert haben; was schon richtig war, bleibt sichtbar. Ist der Fehler größer, kommt nur sein Kern in die Lücke (das Verb, die Präposition), der Rest steht korrigiert im Satz. Bei Wortstellungsfehlern nennt der Hinweis zusätzlich die Wörter der Lücke in der Grundform, alphabetisch: {{c1::Was heißt::what does … mean · heißen, was · W-Frage: Verb an Position 2}}.
+            Spalte 2 (Back Extra): Original: <mein Originalsatz><br>Tipp: (1) <Erklärung zu c1> (3) <Erklärung zu c3> – auf \(learn). Einfache, klare Begründung in ganzen Sätzen, auch warum ein Muttersprachler es so sagt, nur für Lücken, bei denen der Hinweis in der Cloze nicht reicht; die Nummer ist die der Lücke. Braucht keine Lücke einen Tipp, entfällt „<br>Tipp: …“.
+            Spalte 3 (Satz): dieselbe Muttersprachler-Version ohne Cloze-Markierungen.
             Spalte 4 (Tags): Fehlerkategorien aus dieser Liste, mit Leerzeichen getrennt: Wortstellung Kasus Modalverb Passiv Reflexiv FalscherFreund Wortschatz Ausdruck TrennbaresVerb Rechtschreibung Verbform – plus das heutige Datum: \(today).
 
             Regeln:
-            - Höchstens 2 Clozes pro Satz: nur die Fehler, bei denen ich am meisten lerne (Grammatik, Wortschatz, Ausdruck). Alle anderen Fehler korrigierst du im Satz, aber ohne Cloze.
+            - Höchstens 2 Clozes pro Satz: nur die Unterschiede, bei denen ich am meisten lerne (Grammatik, Wortschatz, Ausdruck, muttersprachliche Wendungen). Alle anderen Fehler korrigierst du im Satz, aber ohne Cloze.
             - Nie eine Cloze für Kleinigkeiten: Groß- und Kleinschreibung, Tippfehler, ein vergessenes kleines Wort wie „und“.
             - Ausnahme: Artikel (der/die/das, ein/eine), Adjektivendungen, Deklination und Umlaute (ä, ö, ü) korrigierst du im Satz, aber ohne Cloze.
             - Ein Satz = eine Zeile. Mehrere Korrekturen im selben Satz = c1, c2, c3 in derselben Zeile.
@@ -100,15 +112,15 @@ enum CorrectionPrompt {
             """
         }
         return """
-        Correct my text below (language: \(learn)). Then output every correction as an Anki line, tab-separated, without a header row, in a code block.
+        Correct my text below (language: \(learn)). I often think in my mother tongue and translate word for word. So write every sentence the way a native speaker would really say the same thought in everyday life: idiomatic, natural, B2 level, same meaning. Don't just fix mistakes: replace literal translations and stiff phrasing with the expressions native speakers use. Then output every correction as an Anki line, tab-separated, without a header row, in a code block.
 
-        Column 1 (Text): the corrected sentence. Every correction is a cloze: {{c1::correct form::meaning in \(mine) · grammar rule}}. The cloze is as small as possible, 3 words at most: only the words that were wrong or moved; what was already right stays visible. If the mistake is bigger, only its core goes into the gap (the verb, the preposition); the rest stands corrected in the sentence. For word-order mistakes the hint also lists the words of the gap in their base form, alphabetically: {{c1::Was heißt::what does … mean · heißen, was · W-question: verb in position 2}}.
-        Column 2 (Back Extra): Original: <my original sentence><br>Tip: (1) <explanation for c1> (3) <explanation for c3> – in \(learn). A simple, clear reason in full sentences, only for gaps whose cloze hint isn't enough; the number is the gap's. If no gap needs a tip, leave out "<br>Tip: …".
-        Column 3 (Sentence): the same corrected sentence without cloze markup.
+        Column 1 (Text): the sentence in its native-speaker version. Every important difference from my sentence – a mistake or a spot a native speaker would say differently – is a cloze: {{c1::correct form::meaning in \(mine) · grammar rule}}. The cloze is as small as possible, 3 words at most: only the words that were wrong or moved; what was already right stays visible. If the mistake is bigger, only its core goes into the gap (the verb, the preposition); the rest stands corrected in the sentence. For word-order mistakes the hint also lists the words of the gap in their base form, alphabetically: {{c1::Was heißt::what does … mean · heißen, was · W-question: verb in position 2}}.
+        Column 2 (Back Extra): Original: <my original sentence><br>Tip: (1) <explanation for c1> (3) <explanation for c3> – in \(learn). A simple, clear reason in full sentences, including why a native speaker says it that way, only for gaps whose cloze hint isn't enough; the number is the gap's. If no gap needs a tip, leave out "<br>Tip: …".
+        Column 3 (Sentence): the same native-speaker version without cloze markup.
         Column 4 (Tags): error categories from this list, separated by spaces: WordOrder Case ModalVerb Passive Reflexive FalseFriend Vocabulary Expression SeparableVerb Spelling VerbForm – plus today's date: \(today).
 
         Rules:
-        - At most 2 clozes per sentence: only the mistakes I learn the most from (grammar, vocabulary, expressions). Correct all other mistakes in the sentence, but without a cloze.
+        - At most 2 clozes per sentence: only the differences I learn the most from (grammar, vocabulary, expressions, native phrasing). Correct all other mistakes in the sentence, but without a cloze.
         - Never a cloze for small things: capitalization, typos, a forgotten small word like "und".
         - Exception: articles, adjective endings, declension and umlauts (ä, ö, ü) are corrected in the sentence, but without a cloze.
         - One sentence = one line. Several corrections in the same sentence = c1, c2, c3 in the same line.
@@ -120,30 +132,106 @@ enum CorrectionPrompt {
     }
 }
 
-/// Main window: what you copy (left) and your writing corrections (right).
+/// Main window: the three functions as tabs. Copy (what you copy or select),
+/// Text correction (an AI's corrections of your text) and Writing (the live
+/// editor that checks each line).
 struct MainView: View {
     @ObservedObject var controller: AppController
     @AppStorage(L10n.key) private var appLanguage = L10n.language
+    @AppStorage(Prefs.mainTabKey) private var tab = "copy"
+
+    enum Tab: String, CaseIterable {
+        case copy, correction, writing
+
+        var title: String {
+            switch self {
+            case .copy: return L("Kopieren")
+            case .correction: return L("Textkorrektur")
+            case .writing: return L("Schreiben")
+            }
+        }
+        var icon: String {
+            switch self {
+            case .copy: return "doc.on.doc"
+            case .correction: return "text.badge.checkmark"
+            case .writing: return "sparkles"
+            }
+        }
+        var color: Color {
+            switch self {
+            case .copy: return .blue
+            case .correction: return .orange
+            case .writing: return .purple
+            }
+        }
+        var subtitle: String {
+            switch self {
+            case .copy: return L("Was du kopierst oder markierst, mit „+ Anki“ als Karte.")
+            case .correction: return L("Jede Korrektur deines Textes wird eine Karte, bei der du die richtige Form eintippst.")
+            case .writing: return L("Schreib Zeile für Zeile: Beim Verlassen einer Zeile prüft die KI sie sofort.")
+            }
+        }
+    }
+
+    private var current: Tab { Tab(rawValue: tab) ?? .copy }
 
     var body: some View {
-        HSplitView {
-            VStack(alignment: .leading, spacing: 0) {
-                PanelTitle(title: L("Kopieren → Anki"),
-                           subtitle: L("Was du kopierst oder markierst, mit „+ Anki“ als Karte."))
-                Divider()
-                MenuView(controller: controller, embedded: true)
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                ForEach(Tab.allCases, id: \.self) { item in
+                    TabButton(tab: item, selected: item == current) {
+                        withAnimation(.spring(duration: 0.4)) { tab = item.rawValue }
+                    }
+                }
+                Spacer()
+                Text(current.subtitle)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(2).multilineTextAlignment(.trailing)
+                    .frame(maxWidth: 380, alignment: .trailing)
             }
-            .frame(minWidth: 320, idealWidth: 380, maxWidth: 520)
-            VStack(alignment: .leading, spacing: 0) {
-                PanelTitle(title: L("Textkorrektur → Anki"),
-                           subtitle: L("Jede Korrektur deines Textes wird eine Karte, bei der du die richtige Form eintippst."))
-                Divider()
-                CorrectionView(controller: controller, model: controller.corrections, anki: controller.anki)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            Divider()
+            Group {
+                switch current {
+                case .copy:
+                    MenuView(controller: controller, embedded: true)
+                case .correction:
+                    CorrectionView(controller: controller, model: controller.corrections, anki: controller.anki)
+                case .writing:
+                    WritingView(controller: controller, model: controller.writing)
+                }
             }
-            .frame(minWidth: 460)
+            .id(current)
+            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minHeight: 520)
+        .frame(minWidth: 760, minHeight: 520)
         .id(appLanguage)
+    }
+}
+
+/// A tab in its own colour; the chosen one is filled.
+private struct TabButton: View {
+    let tab: MainView.Tab
+    let selected: Bool
+    let action: () -> Void
+    @Namespace private var space
+
+    var body: some View {
+        Button(action: action) {
+            Label(tab.title, systemImage: tab.icon)
+                .font(.system(size: 13, weight: .semibold))
+                .padding(.horizontal, 14).padding(.vertical, 7)
+                .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(tab.color))
+                .background {
+                    Capsule()
+                        .fill(selected ? AnyShapeStyle(tab.color.gradient) : AnyShapeStyle(tab.color.opacity(0.12)))
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .shadow(color: selected ? tab.color.opacity(0.35) : .clear, radius: 6, y: 2)
+        .scaleEffect(selected ? 1.0 : 0.97)
     }
 }
 

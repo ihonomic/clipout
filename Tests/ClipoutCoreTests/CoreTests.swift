@@ -416,3 +416,102 @@ func languageTextIsNotASecret(_ text: String) {
     #expect(Corrections.markedOriginal("Das kann ich nicht tragbar.", fixed: "Das kann ich nicht ertragen.")
         .filter(\.wrong).map(\.word) == ["tragbar."])
 }
+
+@Test func liveCheckReadsClaudesReply() {
+    // Claude's real reply to one of the test sentences, in a code block.
+    let reply = """
+    ```json
+    {"korrekt": false, "satz": "Es wird mit einem Magnetsensor ausgestattet.", "text": "Es {{c1::wird::will be · Passiv mit Hilfsverb}} mit einem Magnetsensor {{c2::ausgestattet::equipped · Partizip II am Satzende}}.", "tipp": "(1) „will“ kommt von „wollen“.", "tags": ["FalscherFreund", "Passiv", "Erfunden"]}
+    ```
+    """
+    guard case .corrected(let sentence, let row)? = LiveCheck.parse(reply, original: "Es will ausrustet mit eine Magnetsensor.",
+                                                                   date: "2026-12-01") else {
+        Issue.record("not read"); return
+    }
+    #expect(sentence == "Es wird mit einem Magnetsensor ausgestattet.")
+    #expect(row?.cardCount == 2)
+    #expect(row?.backExtra == "Original: Es will ausrustet mit eine Magnetsensor.<br>Tipp: (1) „will“ kommt von „wollen“.")
+    #expect(row?.tags == ["FalscherFreund", "Passiv", "2026-12-01"])
+}
+
+@Test func liveCheckKnowsARightSentenceAndBadReplies() {
+    let right = #"{"korrekt": true, "satz": "Das sind die echten Modelle.", "text": "", "tipp": "", "tags": []}"#
+    #expect(LiveCheck.parse(right, original: "Das sind die echten Modelle.", date: "x") == .correct)
+    // Same sentence although "korrekt" is false: nothing to correct.
+    let same = #"{"korrekt": false, "satz": "Das sind  die echten Modelle.", "text": "", "tipp": "", "tags": []}"#
+    #expect(LiveCheck.parse(same, original: "Das sind die echten Modelle.", date: "x") == .correct)
+    #expect(LiveCheck.parse("Ich kann das nicht.", original: "a", date: "x") == nil)
+    // Gap markup left in the sentence (qwen3), gap text not matching it: corrected, but no card.
+    let messy = #"{"korrekt": false, "satz": "Ich habe zwei Dateien {{c1::vorhanden::available}}.", "text": "Ich habe {{c1::drei}} Dateien.", "tipp": "", "tags": []}"#
+    #expect(LiveCheck.parse(messy, original: "Ich habe zwei Dateien verfugt.", date: "x")
+        == .corrected(sentence: "Ich habe zwei Dateien vorhanden.", row: nil))
+}
+
+@Test func practiceCountsOnlyTheExactSentence() {
+    let sentence = "Ich habe zwei Dateien hinzugefügt."
+    #expect(LiveCheck.matches(" Ich habe  zwei Dateien hinzugefügt. ", sentence))
+    #expect(LiveCheck.matches("Ich habe zwei Dateien hinzugefügt", sentence))    // full stop at the end doesn't count
+    #expect(LiveCheck.matches("Ich bin aus Deutschland gekommen und wollte bummeln",
+                              "Ich bin aus Deutschland gekommen und wollte bummeln."))
+    #expect(!LiveCheck.matches("Ich habe zwei, Dateien hinzugefügt.", sentence))  // a comma inside does
+    #expect(!LiveCheck.matches("ich habe zwei Dateien hinzugefügt.", sentence))   // capital letter
+    #expect(!LiveCheck.matches("Ich habe zwei Dateien hinzugefugt.", sentence))   // umlaut
+}
+
+@Test func writingStatsCompareThisWeekWithTheLast() {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "UTC")!
+    calendar.firstWeekday = 2
+    let now = ISO8601DateFormatter().date(from: "2026-12-01T12:00:00Z")!
+    func day(_ offset: Int) -> Date { calendar.date(byAdding: .day, value: offset, to: now)! }
+    let records = [
+        // This week: 3 lines, 2 right, one Wortstellung mistake practised in 2 tries.
+        WritingRecord(date: day(0), correct: true),
+        WritingRecord(date: day(-1), correct: true),
+        WritingRecord(date: day(-2), correct: false, tags: ["Wortstellung", "2026-11-29"], tries: 2),
+        // The week before: 2 lines, both wrong.
+        WritingRecord(date: day(-8), correct: false, tags: ["Wortstellung"], tries: 1),
+        WritingRecord(date: day(-9), correct: false, tags: ["Kasus"]),
+    ]
+    let week = WritingStats.summary(records, span: .week, now: now, calendar: calendar)
+    #expect(week.lines == 3 && week.correct == 2)
+    #expect(week.previousRate == 0)
+    #expect(week.averageTries == 2)
+    #expect(week.buckets.count == 7)
+    #expect(week.buckets.last?.lines == 1)
+    #expect(week.buckets.first { $0.lines > 0 && $0.correct == 0 }?.kinds == ["Wortstellung": 1])
+    #expect(week.buckets.compactMap(\.averageTries) == [2])
+    #expect(week.categories == [.init(name: "Wortstellung", now: 1, before: 1), .init(name: "Kasus", now: 0, before: 1)])
+
+    let all = WritingStats.summary(records, span: .all, now: now, calendar: calendar)
+    #expect(all.lines == 5 && all.previousRate == nil)
+    #expect(all.buckets.map(\.lines).reduce(0, +) == 5)
+    // Ten days of data: still shown day by day.
+    #expect(WritingStats.unit(for: .all, records: records, now: now, calendar: calendar) == .day)
+}
+
+@Test func conversationPromptsAndReplies() {
+    #expect(Conversation.userPrompt([]).contains("Beginne das Gespräch"))
+    let turns = [Conversation.Turn(fromAI: true, text: "Was darf es sein?"),
+                 Conversation.Turn(fromAI: false, text: "Ich möchte ein Kaffee."),
+                 Conversation.Turn(fromAI: false, text: "  ")]
+    #expect(Conversation.userPrompt(turns) == "Bisheriges Gespräch:\nDu: Was darf es sein?\nLerner: Ich möchte ein Kaffee.\n\nSchreib jetzt deinen nächsten Beitrag.")
+    #expect(Conversation.systemPrompt(topic: "Im Café", role: "Kellner", learn: "Deutsch").contains("Rolle: Kellner"))
+    #expect(Conversation.clean("KI: „Gern! Mit Milch?“\n") == "Gern! Mit Milch?")
+    #expect(Conversation.clean("Du: Klar.") == "Klar.")
+}
+
+@Test func triflesAreNotCorrections() {
+    let reply = #"{"korrekt": false, "satz": "Ja, ich habe die Nachrichten gelesen.", "text": "", "tipp": "", "tags": []}"#
+    #expect(LiveCheck.parse(reply, original: "ja, ich habe die Nachrichten gelesen", date: "x") == .correct)
+    #expect(LiveCheck.onlyTrifles("Ja, ich komme.", "ja, ich komme"))
+    #expect(!LiveCheck.onlyTrifles("Ja, ich komme.", "ja ich komme"))          // a comma counts
+    #expect(!LiveCheck.onlyTrifles("Ich finde die Wahlen interessant.", "Ich finde der Wahlen interessant."))
+}
+
+@Test func foreignAccentsDontCountButUmlautsDo() {
+    #expect(LiveCheck.matches("Pedro Sanchez hat verloren", "Pedro Sánchez hat verloren."))
+    #expect(LiveCheck.onlyTrifles("In Spanien hat Pedro Sánchez verloren.", "in Spanien hat Pedro Sanchez verloren"))
+    #expect(!LiveCheck.matches("Ich habe es hinzugefugt.", "Ich habe es hinzugefügt."))
+    #expect(!LiveCheck.matches("Ich weiss es.", "Ich weiß es."))
+}

@@ -14,6 +14,7 @@ final class AppController: ObservableObject {
     let dictionary = DictionaryLookup()
     let patterns = PatternStore()
     let corrections = CorrectionModel()
+    let writing = WritingModel()
     private let watcher = SelectionWatcher()
     private var hotKey: HotKey?
 
@@ -35,6 +36,7 @@ final class AppController: ObservableObject {
         Paths.ensure()
         anki.start()
         patterns.start(clips: clips)
+        writing.load()
         clips.start()
         Task { await translator.refresh() }
 

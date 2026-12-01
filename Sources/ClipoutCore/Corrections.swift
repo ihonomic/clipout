@@ -5,7 +5,7 @@ import Foundation
 ///
 ///     Text ⇥ Back Extra ⇥ Sentence ⇥ Tags
 ///     {{c1::In dieser Sendung geht es::…}} um Heiko. ⇥ Original: …<br>Tipp: … ⇥ In dieser … ⇥ Ausdruck 2026-11-22
-public struct CorrectionRow: Equatable, Sendable {
+public struct CorrectionRow: Codable, Equatable, Sendable {
     /// The corrected sentence with {{c1::answer::hint}} gaps.
     public var text: String
     /// Your original sentence and the tip, shown on the back.
@@ -13,6 +13,13 @@ public struct CorrectionRow: Equatable, Sendable {
     /// The corrected sentence without gaps: read aloud for the audio.
     public var sentence: String
     public var tags: [String]
+
+    public init(text: String, backExtra: String, sentence: String, tags: [String]) {
+        self.text = text
+        self.backExtra = backExtra
+        self.sentence = sentence
+        self.tags = tags
+    }
 
     /// Each cloze number becomes its own card in Anki.
     public var cardCount: Int { Set(Corrections.gaps(in: text).map(\.number)).count }

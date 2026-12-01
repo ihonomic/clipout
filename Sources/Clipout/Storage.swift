@@ -16,6 +16,8 @@ enum Paths {
     static let queue = root.appendingPathComponent("queue.sealed")
     static let legacyHistory = root.appendingPathComponent("history.json")
     static let legacyQueue = root.appendingPathComponent("queue.json")
+    /// Texts from the writing editor (encrypted like the history).
+    static let writing = root.appendingPathComponent("writing.sealed")
 
     /// Only the user can read the folder: the history holds everything copied.
     static func ensure() {
@@ -25,7 +27,7 @@ enum Paths {
             try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         }
         let clipFiles = (try? fm.contentsOfDirectory(at: clips, includingPropertiesForKeys: nil)) ?? []
-        for file in [history, queue] + clipFiles where fm.fileExists(atPath: file.path) {
+        for file in [history, queue, writing] + clipFiles where fm.fileExists(atPath: file.path) {
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         }
     }
@@ -64,6 +66,9 @@ enum Prefs {
     static let correctionDeckKey = "correctionDeck"
     static let correctionModeKey = "correctionMode"
     static let appliedCorrectionModeKey = "appliedCorrectionMode"
+    static let writingEngineKey = "writingEngine"
+    static let writingOllamaModelKey = "writingOllamaModel"
+    static let mainTabKey = "mainTab"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -82,6 +87,9 @@ enum Prefs {
             audioFormatKey: "mp3",
             correctionModeKey: "gaps",
             appliedCorrectionModeKey: "gaps",
+            writingEngineKey: "claude",
+            writingOllamaModelKey: "qwen3:14b",
+            mainTabKey: "copy",
         ])
     }
 
@@ -117,6 +125,9 @@ enum Prefs {
     /// (a card per sentence, typed whole). Both kinds exist in Anki; the
     /// other one is suspended.
     static var correctionMode: String { d.string(forKey: correctionModeKey) == "sentence" ? "sentence" : "gaps" }
+    /// The writing editor's AI: "claude" (Claude Code, your subscription) or "ollama".
+    static var writingEngine: String { d.string(forKey: writingEngineKey) == "ollama" ? "ollama" : "claude" }
+    static var writingOllamaModel: String { d.string(forKey: writingOllamaModelKey) ?? "qwen3:14b" }
     static var defaultCorrectionDeck: String { "\(L10n.languageName(sourceLang))::\(L("Korrekturen"))" }
 
     static let languages: [(code: String, name: String)] = [
