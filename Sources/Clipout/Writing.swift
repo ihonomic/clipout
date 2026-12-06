@@ -196,6 +196,8 @@ final class WritingModel: ObservableObject {
     @Published var choosingTopic = false
     /// The dialog for a new speaking task is open.
     @Published var choosingTask = false
+    /// Speaking docs about to go on by themselves.
+    private var autoContinuing: Set<UUID> = []
     /// The dialog for a text to summarize is open.
     @Published var choosingSummary = false
     /// AI turns being written right now.
@@ -257,6 +259,40 @@ final class WritingModel: ObservableObject {
 
     private func save() {
         SealedFile.save(docs, to: Paths.writing)
+        if let id = currentID { continueIfDone(id) }
+    }
+
+    /// Speaking: once every sentence of your answer is checked and practised,
+    /// the conversation goes on by itself (if set), after a moment to look.
+    private func continueIfDone(_ id: UUID) {
+        guard Prefs.speakingAutoContinue, !autoContinuing.contains(id), roundDone(id) else { return }
+        autoContinuing.insert(id)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self else { return }
+            autoContinuing.remove(id)
+            if currentID == id, roundDone(id) { continueTalk(id) }
+        }
+    }
+
+    /// The last answer is recognized and rated, and each of its sentences is
+    /// checked and, if corrected, practised (or taken over).
+    private func roundDone(_ id: UUID) -> Bool {
+        guard let doc = docs.first(where: { $0.id == id }), let spoken = doc.speaking,
+              spoken.last.transcript != nil, spoken.last.percent != nil,
+              speakingStep[id] == nil, recorder.recording == nil else { return false }
+        let start = (doc.lines.lastIndex(where: { $0.kind == .ai }) ?? -1) + 1
+        let answer = doc.lines[start...].filter {
+            $0.kind == .text && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let mustPractise = Prefs.writingPractice != "off"
+        return !answer.isEmpty && answer.allSatisfy { line in
+            switch line.check {
+            case nil: return false
+            case .correct?: return true
+            case .corrected?: return line.practiced || !mustPractise
+            }
+        }
     }
 
     func refreshStatus() async {

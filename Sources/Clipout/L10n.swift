@@ -301,6 +301,8 @@ enum L10n {
         "Allgemein": "General",
         "Die Stimme stellst du unter „Allgemein“ → „Stimme“ ein.": "The voice is set under “General” → “Voice”.",
         "Wiederholung, „Hinweis ab“ und Claude-Modell stellst du unter „Schreiben“ ein.": "Repetition, “Hint from” and the Claude model are set under “Writing”.",
+        "Gespräch automatisch weiterführen": "Continue the conversation automatically",
+        "Sind alle Sätze deiner Antwort geprüft und geübt, reagiert die Person nach 2 Sekunden von selbst – ohne „Gespräch geht weiter“.": "Once every sentence of your answer is checked and practised, the person reacts by itself after 2 seconds – without “Conversation goes on”.",
         "Statistik": "Statistics",
         "Zum Editor": "Back to the editor",
         "Woche": "Week",

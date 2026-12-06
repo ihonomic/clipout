@@ -26,6 +26,7 @@ struct WritingSettingsSections: View {
     @AppStorage(Prefs.summaryReadAloudKey) private var summaryReadAloud = true
     @AppStorage(Prefs.speakingSecondsKey) private var speakingSeconds = 0
     @AppStorage(Prefs.speakingAcceptAfterKey) private var acceptAfter = 5
+    @AppStorage(Prefs.speakingAutoContinueKey) private var autoContinue = false
 
     var body: some View {
         if part == .writing { writing } else { speaking }
@@ -119,6 +120,8 @@ struct WritingSettingsSections: View {
                 Text(L("nach 10 Versuchen")).tag(10)
                 Text(L("nie")).tag(0)
             }
+            Toggle(L("Gespräch automatisch weiterführen"), isOn: $autoContinue)
+            note(L("Sind alle Sätze deiner Antwort geprüft und geübt, reagiert die Person nach 2 Sekunden von selbst – ohne „Gespräch geht weiter“."))
             note(L("Bei „Neue Aufgabe“ wählst du die Szene: zufällig, aus der Liste oder eine eigene. Die Aufgabe wird vorgelesen."))
             note(L("Die Spracherkennung läuft offline auf diesem Mac. Die KI bewertet den erkannten Text (Grammatik, Wortschatz, Zusammenhang), nicht die Aussprache."))
             note(L("Nachsprechen ist locker: Es reicht, wenn der Satz ungefähr stimmt. Fehler der Spracherkennung (getrennte Wörter, Endungen, Zahlen) zählen nicht. Mit „Übernehmen“ gilt der Satz als geübt."))

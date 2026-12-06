@@ -89,6 +89,7 @@ enum Prefs {
     static let summaryReadAloudKey = "summaryReadAloud"
     static let speakingSecondsKey = "speakingSeconds"
     static let speakingAcceptAfterKey = "speakingAcceptAfter"
+    static let speakingAutoContinueKey = "speakingAutoContinue"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -127,6 +128,7 @@ enum Prefs {
             summaryReadAloudKey: true,
             speakingSecondsKey: 0,
             speakingAcceptAfterKey: 5,
+            speakingAutoContinueKey: false,
         ])
     }
 
@@ -194,6 +196,8 @@ enum Prefs {
     static var speakingSeconds: Int { d.integer(forKey: speakingSecondsKey) }
     /// From which attempt a spoken sentence can be accepted; 0: never.
     static var speakingAcceptAfter: Int { d.integer(forKey: speakingAcceptAfterKey) }
+    /// The conversation goes on by itself once every correction is practised.
+    static var speakingAutoContinue: Bool { d.bool(forKey: speakingAutoContinueKey) }
     static var talkAddress: Conversation.Address { Conversation.Address(rawValue: d.string(forKey: talkAddressKey) ?? "") ?? .scene }
     static var defaultCorrectionDeck: String { "\(L10n.languageName(sourceLang))::\(L("Korrekturen"))" }
 
