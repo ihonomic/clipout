@@ -6,21 +6,25 @@ import Foundation
 /// is the fallback that runs on this Mac.
 enum WritingAI {
     enum Failure: LocalizedError {
-        case noClaude, claude(String), ollama(String)
+        case noClaude, claude(String), ollama(String), unreadable
 
         var errorDescription: String? {
             switch self {
             case .noClaude: return L("Claude Code nicht gefunden. Installiere es oder wähle Ollama.")
             case .claude(let text): return L("Claude Code: %@", text)
             case .ollama(let text): return L("Ollama: %@", text)
+            case .unreadable: return L("Die Antwort der KI war unlesbar.")
             }
         }
     }
 
     /// The reply and who wrote it ("Claude (opus-5-5)", "Ollama (qwen3:14b)").
-    static func check(line: String, before: [String]) async throws -> (reply: String, by: String) {
+    /// `spoken`: the line comes from speech recognition (Speaking tab).
+    static func check(line: String, before: [String], spoken: Bool = false) async throws -> (reply: String, by: String) {
         let system = LiveCheck.systemPrompt(learn: L10n.languageName(Prefs.sourceLang),
-                                            mine: L10n.languageName(Prefs.targetLang))
+                                            mine: L10n.languageName(Prefs.targetLang),
+                                            level: Prefs.writingLevel, strictness: Prefs.writingStrictness,
+                                            gaps: Prefs.writingGaps, spoken: spoken)
         let user = LiveCheck.userPrompt(line: line, before: before)
         if Prefs.writingEngine == "ollama" {
             let model = Prefs.writingOllamaModel
@@ -32,12 +36,60 @@ enum WritingAI {
 
     /// The AI's next turn in a conversation (plain text).
     static func converse(topic: String, role: String?, turns: [Conversation.Turn]) async throws -> String {
-        let system = Conversation.systemPrompt(topic: topic, role: role, learn: L10n.languageName(Prefs.sourceLang))
+        let system = Conversation.systemPrompt(topic: topic, role: role, learn: L10n.languageName(Prefs.sourceLang),
+                                               level: Prefs.talkLevel, address: Prefs.talkAddress)
         let user = Conversation.userPrompt(turns)
         let reply = Prefs.writingEngine == "ollama"
             ? try await ollama(system: system, user: user, model: Prefs.writingOllamaModel, json: false)
             : try await claude(system: system, user: user).text
         return Conversation.clean(reply)
+    }
+
+    /// A text to read and summarize (plain text).
+    static func tell(_ kind: Summary.Kind, length: Summary.Length) async throws -> String {
+        let system = Summary.systemPrompt(kind: kind, length: length, learn: L10n.languageName(Prefs.sourceLang),
+                                          level: Prefs.summaryLevel)
+        let reply = Prefs.writingEngine == "ollama"
+            ? try await ollama(system: system, user: Summary.userPrompt, model: Prefs.writingOllamaModel, json: false)
+            : try await claude(system: system, user: Summary.userPrompt).text
+        return Conversation.clean(reply)
+    }
+
+    /// A speaking task and its time in seconds.
+    /// `avoid`: the latest tasks, so the next one is about something else.
+    static func speakingTask(area: String?, avoid: [String]) async throws -> (task: String, seconds: Int) {
+        let fixed = Prefs.speakingSeconds > 0 ? Prefs.speakingSeconds : nil
+        let system = Speaking.taskPrompt(learn: L10n.languageName(Prefs.sourceLang), level: Prefs.writingLevel, seconds: fixed)
+        let user = Speaking.taskUser(area: area ?? Speaking.areas.randomElement() ?? "Alltag", avoid: avoid)
+        let reply = try await ask(system: system, user: user)
+        guard let task = Speaking.parseTask(reply, fallbackSeconds: fixed ?? 120) else {
+            throw Failure.unreadable
+        }
+        return (task.task, fixed ?? task.seconds)
+    }
+
+    /// The person's next question, after your answers so far.
+    static func followUp(task: String, rounds: [(asked: String, answered: String)]) async throws -> (task: String, seconds: Int) {
+        let fixed = Prefs.speakingSeconds > 0 ? Prefs.speakingSeconds : nil
+        let system = Speaking.followUpPrompt(learn: L10n.languageName(Prefs.sourceLang), level: Prefs.writingLevel, seconds: fixed)
+        let reply = try await ask(system: system, user: Speaking.followUpUser(task: task, rounds: rounds))
+        guard let next = Speaking.parseTask(reply, fallbackSeconds: fixed ?? 120) else { throw Failure.unreadable }
+        return (next.task, fixed ?? next.seconds)
+    }
+
+    /// The level and score of a spoken answer.
+    static func rate(task: String, transcript: String, situation: String? = nil) async throws -> (percent: Int, level: String) {
+        let system = Speaking.ratingPrompt(learn: L10n.languageName(Prefs.sourceLang))
+        let reply = try await ask(system: system, user: Speaking.ratingUser(task: task, transcript: transcript, situation: situation))
+        guard let rating = Speaking.parseRating(reply) else { throw Failure.unreadable }
+        return rating
+    }
+
+    /// A JSON answer from the chosen AI.
+    private static func ask(system: String, user: String) async throws -> String {
+        Prefs.writingEngine == "ollama"
+            ? try await ollama(system: system, user: user, model: Prefs.writingOllamaModel, json: true)
+            : try await claude(system: system, user: user).text
     }
 
     // MARK: - Claude Code
@@ -55,12 +107,12 @@ enum WritingAI {
         var is_error: Bool?
     }
 
-    /// The reply and the model that wrote it. Always Opus: whatever model
-    /// Claude Code is set to otherwise, corrections need the strongest.
+    /// The reply and the model that wrote it: the model chosen in the
+    /// settings (Opus unless changed), whatever Claude Code is set to otherwise.
     private static func claude(system: String, user: String) async throws -> (text: String, model: String) {
         guard let path = claudePath else { throw Failure.noClaude }
         // No tools, no settings and no CLAUDE.md: only the instructions above.
-        let arguments = ["-p", "--model", "opus", "--output-format", "json", "--system-prompt", system,
+        let arguments = ["-p", "--model", Prefs.writingClaudeModel, "--output-format", "json", "--system-prompt", system,
                          "--setting-sources", "", "--tools", "", "--", user]
         let output = try await run(path, arguments)
         guard let answer = try? JSONDecoder().decode(ClaudeResult.self, from: output) else {

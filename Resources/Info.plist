@@ -24,6 +24,10 @@
 	<string>26.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Clipout nimmt deine Antwort im Tab „Sprechen“ auf, damit du sie anhören und prüfen lassen kannst.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Clipout macht aus deiner Aufnahme Text, offline auf diesem Mac.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Clipout liest die Adresse der geöffneten Webseite, damit die Quelle auf der Anki-Karte steht.</string>
 </dict>

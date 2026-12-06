@@ -109,94 +109,111 @@ struct ComposerView: View {
         // Reading the setting makes SwiftUI redraw on a language change; no
         // .id() here, it would restart the translation.
         let _ = appLanguage
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if let url = model.imageURL, let image = NSImage(contentsOf: url) {
-                    Image(nsImage: image)
-                        .resizable().scaledToFit()
-                        .frame(maxHeight: 140)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
-
-                section(L("Satz (Vorderseite)")) {
-                    editor($model.sentence, size: 15, minHeight: 56)
-                }
-
-                HStack {
-                    Picker(L("Karte"), selection: $model.listening) {
-                        Text(L("Lesen")).tag(false)
-                        Text("🎧 " + L("Hören")).tag(true)
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let url = model.imageURL, let image = NSImage(contentsOf: url) {
+                        Image(nsImage: image)
+                            .resizable().scaledToFit()
+                            .frame(maxHeight: 150)
+                            .clipShape(RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: Radius.field, style: .continuous)
+                                .strokeBorder(Palette.hairline))
+                            .frame(maxWidth: .infinity)
+                            .appearAnimation()
                     }
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    Spacer()
-                }
-                if model.listening {
-                    Text(L("Hören: vorne nur Audio, Satz und Übersetzung hinten."))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
 
-                if model.tokens.contains(where: \.isWord) { wordChips }
-
-                if !model.explanations.isEmpty || !model.lookingUp.isEmpty {
-                    section(L("Erklärungen (Rückseite)")) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(model.explanations, id: \.word) { e in
-                                HStack(alignment: .top) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(e.lemma.map { "\(e.word) (\($0))" } ?? e.word).bold()
-                                        Text(e.definitions.joined(separator: "; "))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    .font(.system(size: 13))
-                                    Spacer()
-                                    Button { model.explanations.removeAll { $0.word == e.word } } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                    }
-                                    .buttonStyle(.borderless).foregroundStyle(.secondary)
-                                }
+                    card(L("Satz (Vorderseite)"), icon: "text.quote", delay: 0) {
+                        editor($model.sentence, size: 16, minHeight: 56)
+                        HStack(spacing: 10) {
+                            Picker(L("Karte"), selection: $model.listening.animation(Motion.smooth)) {
+                                Label(L("Lesen"), systemImage: "book").tag(false)
+                                Label(L("Hören"), systemImage: "headphones").tag(true)
                             }
-                            if !model.lookingUp.isEmpty {
-                                HStack {
-                                    ProgressView().controlSize(.small)
-                                    Text(L("Wird nachgeschlagen…")).foregroundStyle(.secondary)
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            .fixedSize()
+                            if model.listening {
+                                Text(L("Hören: vorne nur Audio, Satz und Übersetzung hinten."))
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .transition(.move(edge: .leading).combined(with: .opacity))
+                            }
+                            Spacer()
+                        }
+                        if model.tokens.contains(where: \.isWord) { wordChips }
+                    }
+
+                    if !model.explanations.isEmpty || !model.lookingUp.isEmpty {
+                        card(L("Erklärungen (Rückseite)"), icon: "character.book.closed", delay: 0) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                ForEach(model.explanations, id: \.word) { e in
+                                    HStack(alignment: .top) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(e.lemma.map { "\(e.word) (\($0))" } ?? e.word).bold()
+                                            Text(e.definitions.joined(separator: "; "))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .font(.system(size: 13))
+                                        Spacer()
+                                        Button {
+                                            withAnimation(Motion.smooth) {
+                                                model.explanations.removeAll { $0.word == e.word }
+                                            }
+                                        } label: { Image(systemName: "xmark") }
+                                            .buttonStyle(IconButtonStyle(size: 22))
+                                    }
+                                    .transition(.move(edge: .top).combined(with: .opacity))
+                                }
+                                if !model.lookingUp.isEmpty {
+                                    HStack(spacing: 8) {
+                                        ProgressView().controlSize(.small)
+                                        Text(L("Wird nachgeschlagen…")).foregroundStyle(.secondary)
+                                    }
+                                    .transition(.opacity)
                                 }
                             }
                         }
+                        .transition(.blurFade.combined(with: .offset(y: 8)))
+                    }
+
+                    card(L("Übersetzung (Rückseite)"), icon: "globe", delay: 0.05) {
+                        HStack(alignment: .top, spacing: 8) {
+                            editor($model.translation, size: 14, minHeight: 40)
+                            Button {
+                                Task { await model.translate(controller: controller) }
+                            } label: { Image(systemName: "arrow.clockwise") }
+                                .buttonStyle(IconButtonStyle(size: 28))
+                                .help(L("Neu übersetzen"))
+                        }
+                    }
+
+                    card(L("Quelle"), icon: "link", delay: 0.1) {
+                        TextField(L("Titel"), text: $model.sourceTitle).textFieldStyle(.roundedBorder)
+                        TextField("URL", text: $model.sourceURL).textFieldStyle(.roundedBorder)
+                        Toggle(L("Audio erzeugen (Systemstimme)"), isOn: $model.makeAudio)
+                            .toggleStyle(.switch).controlSize(.small)
                     }
                 }
-
-                section(L("Übersetzung (Rückseite)")) {
-                    HStack(alignment: .top) {
-                        editor($model.translation, size: 14, minHeight: 40)
-                        Button {
-                            Task { await model.translate(controller: controller) }
-                        } label: { Image(systemName: "arrow.clockwise") }
-                            .help(L("Neu übersetzen"))
-                    }
-                }
-
-                section(L("Quelle")) {
-                    TextField(L("Titel"), text: $model.sourceTitle)
-                    TextField("URL", text: $model.sourceURL)
-                }
-
-                Toggle(L("Audio erzeugen (Systemstimme)"), isOn: $model.makeAudio)
-
-                footer
+                .padding(16)
+                .animation(Motion.smooth, value: model.explanations.map(\.word))
+                .animation(Motion.smooth, value: model.lookingUp.isEmpty)
             }
-            .padding(16)
+            footer
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(.bar)
+                .overlay(alignment: .top) { Divider() }
         }
         .frame(minWidth: 480, minHeight: 440)
         .task { await model.prepare(controller: controller) }
     }
 
     private var wordChips: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if Prefs.dictionary {
-                HStack {
-                    Text(L("Wort antippen für")).font(.caption).foregroundStyle(.secondary)
-                    Picker("", selection: $model.tapMode) {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider().padding(.vertical, 2)
+            HStack(spacing: 8) {
+                Text(L("Wort antippen für")).font(.caption).foregroundStyle(.secondary)
+                if Prefs.dictionary {
+                    Picker("", selection: $model.tapMode.animation(Motion.snappy)) {
                         Text(L("Lückentext")).tag(ComposerModel.TapMode.cloze)
                         Text(L("Erklärung")).tag(ComposerModel.TapMode.explain)
                     }
@@ -208,17 +225,14 @@ struct ComposerView: View {
             Text(model.tapMode == .cloze ? L("Lückentext: Wörter antippen, die verdeckt werden sollen")
                                          : L("Erklärung: Wörter antippen, um sie nachzuschlagen (Wiktionary)"))
                 .font(.caption).foregroundStyle(.secondary)
-            FlowLayout(spacing: 5) {
+                .contentTransition(.opacity)
+            FlowLayout(spacing: 6) {
                 ForEach(Array(model.tokens.enumerated()), id: \.offset) { index, token in
                     if token.isWord {
-                        let on = model.isMarked(index)
-                        let tint = model.tapMode == .cloze ? Color.accentColor : Color.orange
-                        Button(token.text) { model.tap(index, controller: controller) }
-                            .buttonStyle(.plain)
-                            .padding(.horizontal, 7).padding(.vertical, 3)
-                            .background(RoundedRectangle(cornerRadius: 5)
-                                .fill(on ? tint : Color.secondary.opacity(0.15)))
-                            .foregroundStyle(on ? Color.white : Color.primary)
+                        WordChip(text: token.text, on: model.isMarked(index),
+                                 tint: model.tapMode == .cloze ? Color.accentColor : Color.orange) {
+                            withAnimation(Motion.snappy) { model.tap(index, controller: controller) }
+                        }
                     }
                 }
             }
@@ -226,29 +240,42 @@ struct ComposerView: View {
     }
 
     private var footer: some View {
-        HStack {
-            if let busy = model.busy {
-                ProgressView().controlSize(.small)
-                Text(busy).foregroundStyle(.secondary)
-            } else if let result = model.result {
-                Text(result).foregroundStyle(.secondary).lineLimit(2)
+        HStack(spacing: 10) {
+            Group {
+                if let busy = model.busy {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(busy).foregroundStyle(.secondary)
+                    }
+                } else if let result = model.result {
+                    Text(result).foregroundStyle(.secondary).lineLimit(2)
+                }
             }
+            .font(.callout)
+            .transition(.blurFade)
             Spacer()
             Button(L("Abbrechen"), action: close)
+                .buttonStyle(SoftButtonStyle())
                 .keyboardShortcut(.cancelAction)
-            Button(model.hidden.isEmpty ? L("An Anki senden") : L("Lückentext senden")) {
+            Button {
                 Task {
-                    model.busy = L("Wird gesendet…")
+                    withAnimation(Motion.smooth) { model.busy = L("Wird gesendet…") }
                     let outcome = await controller.send(model.draft, image: model.imageURL,
                                                         audio: model.makeAudio || model.listening)
-                    model.busy = nil
-                    model.result = outcome.message
+                    withAnimation(Motion.smooth) {
+                        model.busy = nil
+                        model.result = outcome.message
+                    }
                     if case .sent = outcome {
                         try? await Task.sleep(for: .milliseconds(700))
                         close()
                     }
                 }
+            } label: {
+                Label(model.hidden.isEmpty ? L("An Anki senden") : L("Lückentext senden"),
+                      systemImage: "paperplane.fill")
             }
+            .buttonStyle(PrimaryButtonStyle())
             .keyboardShortcut(.defaultAction)
             .disabled(model.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                       || model.busy != nil || !model.lookingUp.isEmpty)
@@ -260,15 +287,45 @@ struct ComposerView: View {
             .font(.system(size: size))
             .frame(minHeight: minHeight)
             .scrollContentBackground(.hidden)
-            .padding(6)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
+            .padding(8)
+            .fieldSurface()
     }
 
-    private func section<C: View>(_ title: String, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
+    private func card<C: View>(_ title: String, icon: String, delay: Double,
+                               @ViewBuilder content: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionLabel(title, icon: icon)
             content()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .surface(padding: 12)
+        .appearAnimation(delay: delay)
+    }
+}
+
+/// A word in the sentence: tap it to hide it (cloze) or look it up.
+private struct WordChip: View {
+    let text: String
+    let on: Bool
+    let tint: Color
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(text)
+                .font(.system(size: 13, weight: on ? .semibold : .regular))
+                .padding(.horizontal, 9).padding(.vertical, 4)
+                .foregroundStyle(on ? Color.white : Color.primary)
+                .background(RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(on ? AnyShapeStyle(tint.gradient)
+                             : AnyShapeStyle(Color.secondary.opacity(hovering ? 0.22 : 0.12))))
+                .shadow(color: on ? tint.opacity(0.35) : .clear, radius: 4, y: 1)
+                .scaleEffect(on ? 1.04 : (hovering ? 1.02 : 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { on in withAnimation(Motion.snappy) { hovering = on } }
     }
 }
 

@@ -139,15 +139,18 @@ struct MainView: View {
     @ObservedObject var controller: AppController
     @AppStorage(L10n.key) private var appLanguage = L10n.language
     @AppStorage(Prefs.mainTabKey) private var tab = "copy"
+    /// Only so the subtitle follows the setting.
+    @AppStorage(Prefs.writingCheckOnKey) private var checkOn = "leave"
 
     enum Tab: String, CaseIterable {
-        case copy, correction, writing
+        case copy, correction, writing, speaking
 
         var title: String {
             switch self {
             case .copy: return L("Kopieren")
             case .correction: return L("Textkorrektur")
             case .writing: return L("Schreiben")
+            case .speaking: return L("Sprechen")
             }
         }
         var icon: String {
@@ -155,6 +158,7 @@ struct MainView: View {
             case .copy: return "doc.on.doc"
             case .correction: return "text.badge.checkmark"
             case .writing: return "sparkles"
+            case .speaking: return "mic.fill"
             }
         }
         var color: Color {
@@ -162,35 +166,28 @@ struct MainView: View {
             case .copy: return .blue
             case .correction: return .orange
             case .writing: return .purple
+            case .speaking: return .teal
             }
         }
         var subtitle: String {
             switch self {
             case .copy: return L("Was du kopierst oder markierst, mit „+ Anki“ als Karte.")
             case .correction: return L("Jede Korrektur deines Textes wird eine Karte, bei der du die richtige Form eintippst.")
-            case .writing: return L("Schreib Zeile für Zeile: Beim Verlassen einer Zeile prüft die KI sie sofort.")
+            case .writing:
+                return Prefs.writingCheckOnLeave ? L("Schreib Zeile für Zeile: Beim Verlassen einer Zeile prüft die KI sie sofort.")
+                                                 : L("Schreib Zeile für Zeile: ⌘↩ lässt die KI eine Zeile prüfen.")
+            case .speaking:
+                return L("Die KI stellt eine Aufgabe, du antwortest frei. Danach: Aufnahme, Korrektur und Bewertung.")
             }
         }
     }
 
     private var current: Tab { Tab(rawValue: tab) ?? .copy }
+    @Namespace private var tabSpace
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                ForEach(Tab.allCases, id: \.self) { item in
-                    TabButton(tab: item, selected: item == current) {
-                        withAnimation(.spring(duration: 0.4)) { tab = item.rawValue }
-                    }
-                }
-                Spacer()
-                Text(current.subtitle)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(2).multilineTextAlignment(.trailing)
-                    .frame(maxWidth: 380, alignment: .trailing)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            Divider()
+            header
             Group {
                 switch current {
                 case .copy:
@@ -199,39 +196,88 @@ struct MainView: View {
                     CorrectionView(controller: controller, model: controller.corrections, anki: controller.anki)
                 case .writing:
                     WritingView(controller: controller, model: controller.writing)
+                case .speaking:
+                    WritingView(controller: controller, model: controller.writing, speaking: true)
                 }
             }
             .id(current)
-            .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: 8)), removal: .opacity))
+            .transition(.asymmetric(insertion: .blurFade.combined(with: .offset(y: 10)), removal: .blurFade))
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 760, minHeight: 520)
+        .ignoresSafeArea(.container, edges: .top)
         .id(appLanguage)
+    }
+
+    /// Sits in the window's title bar, right of the traffic lights.
+    private var header: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 2) {
+                ForEach(Tab.allCases, id: \.self) { item in
+                    TabButton(tab: item, selected: item == current, space: tabSpace) {
+                        withAnimation(Motion.gentle) { tab = item.rawValue }
+                    }
+                }
+            }
+            .padding(3)
+            .background(Capsule().fill(Palette.hover))
+            .overlay(Capsule().strokeBorder(Palette.hairline))
+
+            Spacer(minLength: 8)
+            Text(current.subtitle)
+                .font(.caption).foregroundStyle(.secondary)
+                .lineLimit(2).multilineTextAlignment(.trailing)
+                .frame(maxWidth: 340, alignment: .trailing)
+                .id(current)
+                .transition(.blurFade)
+            Button {
+                controller.openSettings()
+            } label: {
+                Image(systemName: "gearshape")
+            }
+            .buttonStyle(IconButtonStyle(size: 30))
+            .help(L("Einstellungen"))
+            .keyboardShortcut(",", modifiers: .command)
+        }
+        .padding(.leading, 80)   // traffic lights
+        .padding(.trailing, 12)
+        .frame(height: 42)   // close to the 28 pt title bar, so the traffic lights line up
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
     }
 }
 
-/// A tab in its own colour; the chosen one is filled.
+/// A tab in the segmented bar. The chosen tab's coloured pill slides over
+/// to it (matched geometry), so switching tabs reads as one movement.
 private struct TabButton: View {
     let tab: MainView.Tab
     let selected: Bool
+    let space: Namespace.ID
     let action: () -> Void
-    @Namespace private var space
+    @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
             Label(tab.title, systemImage: tab.icon)
-                .font(.system(size: 13, weight: .semibold))
-                .padding(.horizontal, 14).padding(.vertical, 7)
-                .foregroundStyle(selected ? AnyShapeStyle(.white) : AnyShapeStyle(tab.color))
+                .font(.system(size: 12.5, weight: .semibold))
+                .symbolEffect(.bounce, value: selected)
+                .padding(.horizontal, 13).padding(.vertical, 6)
+                .foregroundStyle(selected ? AnyShapeStyle(.white)
+                                          : AnyShapeStyle(hovering ? tab.color : Color.secondary))
                 .background {
-                    Capsule()
-                        .fill(selected ? AnyShapeStyle(tab.color.gradient) : AnyShapeStyle(tab.color.opacity(0.12)))
+                    if selected {
+                        Capsule()
+                            .fill(tab.color.gradient)
+                            .shadow(color: tab.color.opacity(0.4), radius: 6, y: 2)
+                            .matchedGeometryEffect(id: "pill", in: space)
+                    } else if hovering {
+                        Capsule().fill(tab.color.opacity(0.1))
+                    }
                 }
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .shadow(color: selected ? tab.color.opacity(0.35) : .clear, radius: 6, y: 2)
-        .scaleEffect(selected ? 1.0 : 0.97)
+        .onHover { on in withAnimation(Motion.snappy) { hovering = on } }
     }
 }
 
@@ -261,102 +307,152 @@ struct CorrectionView: View {
     @ObservedObject private var copied = Flag()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(L("1. Prompt kopieren, deinen Text darunter einfügen und einer KI geben.\n2. Die Antwort der KI (den Codeblock) hier einfügen.\n3. Prüfen und an Anki senden."))
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(CorrectionPrompt.text, forType: .string)
-                    copied.flash()
-                } label: {
-                    Label(L("Prompt kopieren"), systemImage: "doc.on.doc")
-                }
-                if copied.on {
-                    Text(L("✓ Kopiert")).foregroundStyle(.green).font(.callout)
-                }
-                Spacer()
-                if !model.input.isEmpty {
-                    Button(L("Leeren")) { model.input = "" }.controlSize(.small)
-                }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                step(1, L("Prompt kopieren, deinen Text darunter einfügen und einer KI geben."))
+                step(2, L("Die Antwort der KI (den Codeblock) hier einfügen."))
+                step(3, L("Prüfen und an Anki senden."))
             }
-            ZStack(alignment: .topLeading) {
-                TextEditor(text: $model.input)
-                    .font(.system(size: 11, design: .monospaced))
-                    .scrollContentBackground(.hidden)
-                if model.input.isEmpty {
-                    Text(L("Antwort der KI hier einfügen (⌘V)…"))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .allowsHitTesting(false)
-                }
-            }
-            .padding(6)
-            .frame(height: 130)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+            .appearAnimation()
 
-            if !model.problems.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(model.problems.prefix(4), id: \.line) { p in
-                        Text(L("Zeile %d: %@", p.line, reason(p.reason)))
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(CorrectionPrompt.text, forType: .string)
+                        withAnimation(Motion.snappy) { copied.flash() }
+                    } label: {
+                        Label(copied.on ? L("✓ Kopiert") : L("Prompt kopieren"),
+                              systemImage: copied.on ? "checkmark" : "doc.on.doc")
+                            .contentTransition(.symbolEffect(.replace))
                     }
-                    if model.problems.count > 4 {
-                        Text(L("… und %d weitere", model.problems.count - 4))
+                    .buttonStyle(SoftButtonStyle(tint: copied.on ? .green : .accentColor))
+                    .animation(Motion.snappy, value: copied.on)
+                    Spacer()
+                    if !model.input.isEmpty {
+                        Button {
+                            withAnimation(Motion.smooth) { model.input = "" }
+                        } label: {
+                            Label(L("Leeren"), systemImage: "xmark")
+                        }
+                        .buttonStyle(SoftButtonStyle())
+                        .controlSize(.small)
+                        .transition(.scale.combined(with: .opacity))
                     }
                 }
-                .font(.caption)
-                .foregroundStyle(.orange)
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: $model.input)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .scrollContentBackground(.hidden)
+                    if model.input.isEmpty {
+                        Text(L("Antwort der KI hier einfügen (⌘V)…"))
+                            .foregroundStyle(.tertiary)
+                            .padding(.horizontal, 5).padding(.vertical, 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .padding(8)
+                .frame(height: model.rows.isEmpty ? 180 : 110)
+                .fieldSurface()
+
+                if !model.problems.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(model.problems.prefix(4), id: \.line) { p in
+                            Label(L("Zeile %d: %@", p.line, reason(p.reason)), systemImage: "exclamationmark.triangle.fill")
+                        }
+                        if model.problems.count > 4 {
+                            Text(L("… und %d weitere", model.problems.count - 4))
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                }
             }
+            .surface()
+            .animation(Motion.smooth, value: model.input.isEmpty)
+            .animation(Motion.smooth, value: model.problems.count)
 
             if model.rows.isEmpty {
                 Spacer()
             } else {
-                Text(L("%d Sätze · %d Karten", model.rowsToSend.count,
-                       Prefs.correctionMode == "sentence" ? model.rowsToSend.count : model.cardCount))
-                    .font(.headline)
-                Text(L("Klick auf eine Lücke: keine Karte dafür (noch mal klicken: wieder an)."))
-                    .font(.caption).foregroundStyle(.secondary)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(model.rows.enumerated()), id: \.offset) { index, row in
-                            CorrectionRowView(row: row, off: model.off[index] ?? []) { gap in
-                                model.toggle(row: index, gap: gap)
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(L("%d Sätze · %d Karten", model.rowsToSend.count,
+                               Prefs.correctionMode == "sentence" ? model.rowsToSend.count : model.cardCount))
+                            .font(.headline)
+                            .contentTransition(.numericText())
+                        Spacer()
+                        Text(L("Klick auf eine Lücke: keine Karte dafür (noch mal klicken: wieder an)."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 6) {
+                            ForEach(Array(model.rows.enumerated()), id: \.offset) { index, row in
+                                CorrectionRowView(row: row, off: model.off[index] ?? []) { gap in
+                                    withAnimation(Motion.snappy) { model.toggle(row: index, gap: gap) }
+                                }
+                                .appearAnimation(delay: Double(index) * 0.04)
                             }
-                            Divider()
                         }
                     }
                 }
+                .transition(.blurFade.combined(with: .offset(y: 12)))
             }
 
-            Divider()
             HStack(spacing: 10) {
+                Image(systemName: "rectangle.stack").foregroundStyle(.secondary)
                 TextField(L("Deck"), text: $deck, prompt: Text(Prefs.defaultCorrectionDeck))
+                    .textFieldStyle(.roundedBorder)
                     .frame(maxWidth: 220)
                     .help(L("Deck für die Korrekturkarten"))
-                Toggle(L("Audio"), isOn: $makeAudio)
+                Toggle(L("Audio"), isOn: $makeAudio).toggleStyle(.switch).controlSize(.small)
                 Spacer()
-                if let progress = model.progress {
-                    ProgressView().controlSize(.small)
-                    Text(progress).font(.caption).foregroundStyle(.secondary)
-                } else if let result = model.result {
-                    Text(result).font(.caption).foregroundStyle(.secondary)
+                Group {
+                    if let progress = model.progress {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(progress).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else if let result = model.result {
+                        Label(result, systemImage: "checkmark.circle.fill")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                Button(L("An Anki senden")) {
+                .transition(.blurFade)
+                Button {
                     Task { await model.send(with: controller) }
+                } label: {
+                    Label(L("An Anki senden"), systemImage: "paperplane.fill")
                 }
+                .buttonStyle(PrimaryButtonStyle())
                 .keyboardShortcut(.return, modifiers: .command)
-                .buttonStyle(.borderedProminent)
                 .disabled(model.rowsToSend.isEmpty || model.progress != nil)
             }
+            .animation(Motion.smooth, value: model.progress)
+            .animation(Motion.smooth, value: model.result)
+            .padding(.top, 10)
+            .overlay(alignment: .top) { Divider() }
             if !anki.isUp, !model.rows.isEmpty {
                 Text(L("Anki ist nicht geöffnet: Die Karten warten in der Warteschlange, bis Anki läuft."))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .padding(14)
+        .padding(16)
+        .animation(Motion.smooth, value: model.rows.isEmpty)
         .id(sourceLang)
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text("\(number)")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.orange.gradient))
+            Text(text).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func reason(_ reason: Corrections.Reason) -> String {
@@ -413,8 +509,11 @@ struct CorrectionRowView: View {
                 Text(row.tags.joined(separator: " · ")).font(.caption2).foregroundStyle(.tertiary)
             }
         }
-        .padding(.vertical, 7)
+        .padding(.horizontal, 12).padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Palette.surface, in: RoundedRectangle(cornerRadius: Radius.field, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Radius.field, style: .continuous).strokeBorder(Palette.hairline))
+        .opacity(cardCount == 0 ? 0.55 : 1)
     }
 
     private var sentence: AttributedString {

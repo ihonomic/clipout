@@ -82,7 +82,7 @@ final class AppController: ObservableObject {
 
     private func hideIcon() {
         iconHideTask?.cancel()
-        icon?.orderOut(nil)
+        icon?.hide()
     }
 
     private func iconClicked() async {
@@ -215,6 +215,11 @@ final class AppController: ObservableObject {
                                     content: MainView(controller: self))
             window.level = .normal
             window.styleMask.insert(.miniaturizable)
+            // The tab bar lives in the title bar, right of the traffic lights.
+            // No NSToolbar: its view would take the clicks meant for the tabs.
+            window.styleMask.insert(.fullSizeContentView)
+            window.titlebarAppearsTransparent = true
+            window.titleVisibility = .hidden
             window.setFrameAutosaveName("ClipoutMain")
             NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window,
                                                    queue: .main) { _ in
@@ -232,7 +237,7 @@ final class AppController: ObservableObject {
 
     func openWelcome() {
         if welcomeWindow == nil {
-            welcomeWindow = makeWindow(title: "Clipout", size: NSSize(width: 500, height: 600),
+            welcomeWindow = makeWindow(title: "Clipout", size: NSSize(width: 500, height: 620),
                                        content: WelcomeView(controller: self) { [weak self] in
                                            UserDefaults.standard.set(true, forKey: Self.welcomedKey)
                                            self?.welcomeWindow?.close()
@@ -243,14 +248,14 @@ final class AppController: ObservableObject {
     }
 
     func showToast(_ text: String) {
-        toast?.orderOut(nil)
+        toast?.hide()
         let panel = FloatingPanel(size: NSSize(width: 360, height: 44), content: ToastView(text: text))
         panel.setContentSize(panel.contentView?.fittingSize ?? NSSize(width: 360, height: 44))
         toast = panel
         panel.show(near: NSEvent.mouseLocation, offset: NSPoint(x: 12, y: -50))
         Task {
             try? await Task.sleep(for: .seconds(2.2))
-            if toast === panel { panel.orderOut(nil) }
+            if toast === panel { panel.hide() }
         }
     }
 }

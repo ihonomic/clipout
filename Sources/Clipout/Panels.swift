@@ -25,7 +25,8 @@ final class FloatingPanel: NSPanel {
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    /// Shows the panel next to a screen point, kept inside that screen.
+    /// Shows the panel next to a screen point, kept inside that screen,
+    /// fading in so it doesn't pop up abruptly over the page.
     func show(near point: NSPoint, offset: NSPoint = NSPoint(x: 8, y: 10)) {
         let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
         var origin = NSPoint(x: point.x + offset.x, y: point.y + offset.y)
@@ -33,43 +34,93 @@ final class FloatingPanel: NSPanel {
             origin.x = min(max(origin.x, visible.minX), visible.maxX - frame.width)
             origin.y = min(max(origin.y, visible.minY), visible.maxY - frame.height)
         }
-        setFrameOrigin(origin)
+        let wasVisible = isVisible
+        setFrameOrigin(NSPoint(x: origin.x, y: wasVisible ? origin.y : origin.y - 6))
+        if !wasVisible { alphaValue = 0 }
         orderFrontRegardless()
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.22
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            animator().alphaValue = 1
+            animator().setFrameOrigin(origin)
+        }
+    }
+
+    /// Fades out, then leaves the screen.
+    func hide() {
+        guard isVisible else { return }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.18
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.alphaValue == 0 else { return }
+                self.orderOut(nil)
+            }
+        })
     }
 }
 
 struct SelectionIcon: View {
     let action: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: "plus.rectangle.on.rectangle")
+            HStack(spacing: 5) {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .heavy))
+                    .rotationEffect(.degrees(hovering ? 90 : 0))
                 Text("Anki")
             }
             .font(.system(size: 12, weight: .semibold))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
             .foregroundStyle(.white)
-            .background(Capsule().fill(Color.accentColor))
+            .background(Capsule().fill(Color.accentColor.gradient))
+            .overlay(Capsule().fill(.white.opacity(hovering ? 0.14 : 0)))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.25)))
+            .shadow(color: Color.accentColor.opacity(0.45), radius: hovering ? 8 : 4, y: 2)
+            .scaleEffect(hovering ? 1.06 : 1)
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressScale())
+        .onHover { on in withAnimation(Motion.snappy) { hovering = on } }
         .help(L("Karte aus der Markierung erstellen (⌥⌘A)"))
         .padding(4)
+    }
+}
+
+/// Shrinks a little while pressed.
+struct PressScale: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1)
+            .animation(Motion.snappy, value: configuration.isPressed)
     }
 }
 
 struct ToastView: View {
     let text: String
 
+    /// Success messages start with "✓"; the mark becomes a green symbol.
+    private var success: Bool { text.hasPrefix("✓") }
+
     var body: some View {
-        Text(text)
-            .font(.system(size: 13, weight: .medium))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-            .padding(6)
-            .fixedSize()
+        HStack(spacing: 8) {
+            Image(systemName: success ? "checkmark.circle.fill" : "info.circle.fill")
+                .foregroundStyle(success ? Color.green : Color.accentColor)
+                .symbolEffect(.bounce, options: .nonRepeating)
+            Text(success ? String(text.dropFirst()).trimmingCharacters(in: .whitespaces) : text)
+                .font(.system(size: 13, weight: .medium))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(Palette.hairline))
+        .padding(6)
+        .fixedSize()
     }
 }
 

@@ -1,4 +1,5 @@
 import ClipoutCore
+import Combine
 import SwiftUI
 
 // MARK: - Data
@@ -12,6 +13,10 @@ struct WritingLine: Codable, Identifiable, Equatable {
         case ai
         /// Where a conversation starts: `text` holds its topic.
         case topic
+        /// Where a summary starts: `text` holds what kind of text it is.
+        case reading
+        /// The text the AI wrote for you to summarize.
+        case story
     }
 
     var id = UUID()
@@ -38,6 +43,8 @@ struct WritingLine: Codable, Identifiable, Equatable {
     var original: String?
     /// Which AI checked the line, e.g. "Claude (opus-5-5)".
     var checkedBy: String?
+    /// The correction was taken over without writing it yourself (practice optional).
+    var skipped = false
 
     init(kind: Kind = .text, text: String = "") {
         self.kind = kind
@@ -62,6 +69,7 @@ struct WritingLine: Codable, Identifiable, Equatable {
         collapsed = try c.decodeIfPresent(Bool.self, forKey: .collapsed) ?? false
         original = try c.decodeIfPresent(String.self, forKey: .original)
         checkedBy = try c.decodeIfPresent(String.self, forKey: .checkedBy)
+        skipped = try c.decodeIfPresent(Bool.self, forKey: .skipped) ?? false
     }
 
     var row: CorrectionRow? {
@@ -79,13 +87,83 @@ struct WritingDoc: Codable, Identifiable, Equatable {
     var conversation: String?
     /// Who the AI plays in that conversation (nil: a partner for a free topic).
     var role: String?
+    /// What you are summarizing; nil unless you are summarizing.
+    var reading: Reading?
+
+    struct Reading: Codable, Equatable {
+        var kind: Summary.Kind
+        var length: Summary.Length
+    }
+
+    /// A spoken answer (the Speaking tab); its sentences are the lines.
+    var speaking: Spoken?
+
+    /// The rounds of a spoken conversation: the task, then each question
+    /// the person asks on, with your answer to it.
+    struct Spoken: Codable, Equatable {
+        var rounds = [Round()]
+        var error: String?
+        /// Where the task takes place, as you chose it; nil: picked by chance.
+        var area: String?
+
+        struct Round: Codable, Equatable {
+            /// What the AI asks you; empty while it is made up.
+            var prompt = ""
+            var seconds = 0
+            /// The recording's file name in Paths.speaking.
+            var audio: String?
+            var transcript: String?
+            var percent: Int?
+            var level: String?
+        }
+
+        var task: String { rounds.first?.prompt ?? "" }
+        var last: Round { rounds.last ?? Round() }
+
+        init() {}
+
+        private enum CodingKeys: String, CodingKey {
+            case rounds, error, area
+            // Before there were rounds: the one round's fields.
+            case task, seconds, audio, transcript, percent, level
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            error = try c.decodeIfPresent(String.self, forKey: .error)
+            area = try c.decodeIfPresent(String.self, forKey: .area)
+            if let rounds = try c.decodeIfPresent([Round].self, forKey: .rounds), !rounds.isEmpty {
+                self.rounds = rounds
+            } else {
+                var round = Round()
+                round.prompt = try c.decodeIfPresent(String.self, forKey: .task) ?? ""
+                round.seconds = try c.decodeIfPresent(Int.self, forKey: .seconds) ?? 0
+                round.audio = try c.decodeIfPresent(String.self, forKey: .audio)
+                round.transcript = try c.decodeIfPresent(String.self, forKey: .transcript)
+                round.percent = try c.decodeIfPresent(Int.self, forKey: .percent)
+                round.level = try c.decodeIfPresent(String.self, forKey: .level)
+                rounds = [round]
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(rounds, forKey: .rounds)
+            try c.encodeIfPresent(error, forKey: .error)
+            try c.encodeIfPresent(area, forKey: .area)
+        }
+    }
 
     private var written: [WritingLine] {
         lines.filter { $0.kind == .text && !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
     }
     var title: String {
-        written.first?.text.trimmingCharacters(in: .whitespaces)
-            ?? lines.first { $0.kind == .topic }.map { "💬 " + $0.text } ?? L("Neuer Text")
+        if let speaking {
+            return "🎤 " + (speaking.task.isEmpty ? L("Neue Aufgabe") : speaking.task)
+        }
+        return written.first?.text.trimmingCharacters(in: .whitespaces)
+            ?? lines.first { $0.kind == .topic }.map { "💬 " + $0.text }
+            ?? lines.first { $0.kind == .reading }.map { "📖 " + $0.text } ?? L("Neuer Text")
     }
     var writtenCount: Int { written.count }
     var correctedCount: Int {
@@ -116,26 +194,52 @@ final class WritingModel: ObservableObject {
     @Published var confirmingDelete: UUID?
     /// The topic dialog is open.
     @Published var choosingTopic = false
+    /// The dialog for a new speaking task is open.
+    @Published var choosingTask = false
+    /// The dialog for a text to summarize is open.
+    @Published var choosingSummary = false
     /// AI turns being written right now.
     @Published private(set) var replying: Set<UUID> = []
     /// Installed Ollama models; nil while Ollama isn't running.
     @Published private(set) var ollamaModels: [String]?
     @Published private(set) var claudeFound = WritingAI.claudePath != nil
     private var tasks: [UUID: Task<Void, Never>] = [:]
+    /// Reads corrections and the AI's turns aloud.
+    let voice = WritingVoice()
+    /// Records and plays your spoken answers.
+    let recorder = SpeakingRecorder()
+    private var recorderChanges: AnyCancellable?
+
+    init() {
+        // The editor shows what the recorder does (practice by speaking).
+        recorderChanges = recorder.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+    /// The Speaking tab is showing (its texts are the spoken answers).
+    @Published private(set) var speakingTab = false
+    /// What the AI is doing for a spoken answer, by text.
+    @Published private(set) var speakingStep: [UUID: SpeakingStep] = [:]
+
+    enum SpeakingStep { case task, transcribing, rating }
+    /// Practice lines whose spoken try is being recognized.
+    @Published private(set) var listening: Set<UUID> = []
+
+    /// The texts of the tab that is showing.
+    var shownDocs: [WritingDoc] { docs.filter { ($0.speaking != nil) == speakingTab } }
 
     var current: WritingDoc? { docs.first { $0.id == currentID } }
 
     func load() {
         docs = SealedFile.load([WritingDoc].self, from: Paths.writing) ?? []
         // A check cut off by quitting starts again when you leave the line.
-        if docs.isEmpty { docs = [WritingDoc()] }
+        if !docs.contains(where: { $0.speaking == nil }) { docs.insert(WritingDoc(), at: 0) }
         // Lines practised before the right sentence replaced them get it now.
         for d in docs.indices {
             for l in docs[d].lines.indices {
                 // Corrections of trifles only (first letter, full stop) count as right.
                 for keyPath in [\WritingLine.check, \WritingLine.firstCheck] {
                     if case .corrected(let sentence, _)? = docs[d].lines[l][keyPath: keyPath],
-                       LiveCheck.onlyTrifles(sentence, docs[d].lines[l].original ?? docs[d].lines[l].text) {
+                       LiveCheck.onlyTrifles(sentence, docs[d].lines[l].original ?? docs[d].lines[l].text,
+                                             Prefs.writingStrictness) {
                         docs[d].lines[l][keyPath: keyPath] = .correct
                     }
                 }
@@ -147,7 +251,7 @@ final class WritingModel: ObservableObject {
                 }
             }
         }
-        currentID = docs.first?.id
+        currentID = docs.first { $0.speaking == nil }?.id
         ensureWritableLine()
     }
 
@@ -164,13 +268,13 @@ final class WritingModel: ObservableObject {
 
     /// Every text keeps a line you can write in.
     func ensureWritableLine() {
-        guard let d = docs.firstIndex(where: { $0.id == currentID }),
+        guard let d = docs.firstIndex(where: { $0.id == currentID }), docs[d].speaking == nil,
               !docs[d].lines.contains(where: { $0.kind == .text }) else { return }
         docs[d].lines.append(WritingLine())
     }
 
     func newDoc() {
-        if let empty = docs.first(where: \.isEmpty) {
+        if let empty = docs.first(where: { $0.isEmpty && $0.speaking == nil }) {
             currentID = empty.id
             ensureWritableLine()
             return
@@ -182,10 +286,240 @@ final class WritingModel: ObservableObject {
     }
 
     func delete(_ id: UUID) {
+        for round in docs.first(where: { $0.id == id })?.speaking?.rounds ?? [] {
+            guard let audio = round.audio else { continue }
+            recorder.forget(audio)
+            try? FileManager.default.removeItem(at: Paths.speaking.appendingPathComponent(audio))
+        }
         docs.removeAll { $0.id == id }
-        if docs.isEmpty { docs = [WritingDoc()] }
-        if currentID == id { currentID = docs.first?.id }
+        if !docs.contains(where: { $0.speaking == nil }) { docs.append(WritingDoc()) }
+        if currentID == id { currentID = shownDocs.first?.id ?? docs.first { $0.speaking == nil }?.id }
         save()
+    }
+
+    // MARK: Speaking
+
+    /// Switches between the Writing and the Speaking tab: each keeps its own texts.
+    func show(speaking: Bool) {
+        speakingTab = speaking
+        if let current, (current.speaking != nil) == speaking { return }
+        if let first = shownDocs.first {
+            currentID = first.id
+            ensureWritableLine()
+        } else if speaking {
+            choosingTask = true
+        } else {
+            newDoc()
+        }
+    }
+
+    /// A new task from the AI. Tasks you never answered are dropped.
+    /// `area`: a scene from the list or your own; nil: one by chance.
+    func newTask(area: String? = nil) {
+        guard recorder.recording == nil else { return }
+        voice.stop()
+        docs.removeAll { $0.speaking != nil && $0.speaking?.rounds.first?.audio == nil && speakingStep[$0.id] == nil }
+        var doc = WritingDoc()
+        doc.lines = []
+        doc.speaking = WritingDoc.Spoken()
+        doc.speaking?.area = area
+        docs.insert(doc, at: 0)
+        currentID = doc.id
+        prepareRound(doc.id)
+        save()
+    }
+
+    private func withSpoken(_ id: UUID, _ change: (inout WritingDoc.Spoken) -> Void) {
+        guard let d = docs.firstIndex(where: { $0.id == id }), docs[d].speaking != nil else { return }
+        change(&docs[d].speaking!)
+    }
+
+    private func withLastRound(_ id: UUID, _ change: (inout WritingDoc.Spoken.Round) -> Void) {
+        withSpoken(id) { spoken in
+            if spoken.rounds.isEmpty { spoken.rounds = [.init()] }
+            change(&spoken.rounds[spoken.rounds.count - 1])
+        }
+    }
+
+    /// The conversation goes on: the person reacts to your answer and asks on.
+    func continueTalk(_ id: UUID) {
+        guard recorder.recording == nil, speakingStep[id] == nil,
+              let d = docs.firstIndex(where: { $0.id == id }), docs[d].speaking?.last.transcript != nil else { return }
+        docs[d].speaking?.rounds.append(.init())
+        docs[d].lines.append(WritingLine(kind: .ai))
+        prepareRound(id)
+        save()
+    }
+
+    /// The voice for a round: the text for the task, the AI turn for a question.
+    func voiceID(_ id: UUID, round: Int) -> UUID {
+        guard round > 0, let doc = docs.first(where: { $0.id == id }) else { return id }
+        let turns = doc.lines.filter { $0.kind == .ai }
+        return turns.indices.contains(round - 1) ? turns[round - 1].id : id
+    }
+
+    /// Lets the AI make up the last round's question: the task, or what the person asks on.
+    func prepareRound(_ id: UUID) {
+        guard let doc = docs.first(where: { $0.id == id }), let spoken = doc.speaking else { return }
+        let index = spoken.rounds.count - 1
+        let task = spoken.task
+        let before = spoken.rounds.dropLast().map { (asked: $0.prompt, answered: $0.transcript ?? "") }
+        let area = spoken.area
+        let recent = Array(docs.compactMap { $0.speaking?.task }.filter { !$0.isEmpty }.prefix(10))
+        speakingStep[id] = .task
+        withSpoken(id) { $0.error = nil }
+        voice.warmUp()
+        Task { [weak self] in
+            do {
+                let next = index == 0 ? try await WritingAI.speakingTask(area: area, avoid: recent)
+                                      : try await WritingAI.followUp(task: task, rounds: before)
+                guard let self else { return }
+                withLastRound(id) {
+                    $0.prompt = next.task
+                    $0.seconds = next.seconds
+                }
+                let voice = voiceID(id, round: index)
+                if voice != id { withLine(voice) { $0.text = next.task } }
+                if currentID == id { self.voice.say(next.task, id: voice, now: true) }
+            } catch {
+                self?.withSpoken(id) { $0.error = error.localizedDescription }
+            }
+            self?.speakingStep[id] = nil
+            self?.save()
+        }
+    }
+
+    /// The recording of round `round`; the first keeps the name from before rounds.
+    static func audioName(_ id: UUID, round: Int) -> String {
+        round == 0 ? "\(id.uuidString).m4a" : "\(id.uuidString)-\(round).m4a"
+    }
+
+    /// Records your answer to the last round until the time is up or you stop.
+    func startRecording(_ id: UUID) {
+        guard let spoken = docs.first(where: { $0.id == id })?.speaking, spoken.last.seconds > 0 else { return }
+        let name = Self.audioName(id, round: spoken.rounds.count - 1)
+        voice.stop()
+        withSpoken(id) { $0.error = nil }
+        Task { [weak self] in
+            guard await SpeakingRecorder.allowed() else {
+                self?.withSpoken(id) {
+                    $0.error = L("Clipout darf das Mikrofon nicht benutzen. Erlaube es unter Systemeinstellungen → Datenschutz & Sicherheit → Mikrofon.")
+                }
+                return
+            }
+            guard let self else { return }
+            do {
+                try recorder.record(to: Paths.speaking.appendingPathComponent(name), key: name,
+                                    seconds: spoken.last.seconds) { [weak self] in
+                    self?.recorded(id, name: name)
+                }
+            } catch {
+                withSpoken(id) { $0.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func recorded(_ id: UUID, name: String) {
+        withLastRound(id) { $0.audio = name }
+        save()
+        analyze(id)
+    }
+
+    /// Throws away the last round's recording (e.g. nothing was recognized in
+    /// it) so you can answer again. Only before a transcript exists: after
+    /// that its sentences are already lines in the text.
+    func recordAgain(_ id: UUID) {
+        guard recorder.recording == nil, speakingStep[id] == nil,
+              let spoken = docs.first(where: { $0.id == id })?.speaking,
+              spoken.last.transcript == nil, let audio = spoken.last.audio else { return }
+        recorder.forget(audio)
+        try? FileManager.default.removeItem(at: Paths.speaking.appendingPathComponent(audio))
+        withLastRound(id) {
+            $0.audio = nil
+            $0.percent = nil
+            $0.level = nil
+        }
+        withSpoken(id) { $0.error = nil }
+        save()
+    }
+
+    /// Recognizes the last round's recording, checks each sentence as a line
+    /// and rates the answer. Again after an error: only what is missing.
+    func analyze(_ id: UUID) {
+        guard let spoken = docs.first(where: { $0.id == id })?.speaking, let audio = spoken.last.audio else { return }
+        let round = spoken.last
+        let situation = spoken.rounds.count > 1 ? spoken.task : nil
+        withSpoken(id) { $0.error = nil }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                var transcript = round.transcript ?? ""
+                if round.transcript == nil {
+                    speakingStep[id] = .transcribing
+                    transcript = try await SpeakingRecorder.transcribe(Paths.speaking.appendingPathComponent(audio),
+                                                                       language: Prefs.sourceLang)
+                    let sentences = Speaking.sentences(transcript)
+                    guard !sentences.isEmpty else { throw SpeakingRecorder.Failure.nothingHeard }
+                    withLastRound(id) { $0.transcript = transcript }
+                    if let d = docs.firstIndex(where: { $0.id == id }) {
+                        let lines = sentences.map { WritingLine(text: $0) }
+                        docs[d].lines += lines
+                        for line in lines { check(line.id) }
+                    }
+                    save()
+                }
+                if round.percent == nil {
+                    speakingStep[id] = .rating
+                    let rating = try await WritingAI.rate(task: round.prompt, transcript: transcript, situation: situation)
+                    withLastRound(id) {
+                        $0.percent = rating.percent
+                        $0.level = rating.level
+                    }
+                }
+            } catch {
+                withSpoken(id) { $0.error = error.localizedDescription }
+            }
+            speakingStep[id] = nil
+            save()
+        }
+    }
+
+    /// Practice in the Speaking tab: say the corrected sentence; what is
+    /// recognized counts as your try. Again while recording: stop.
+    func repeatAloud(_ id: UUID) {
+        let key = "practice-\(id.uuidString)"
+        if recorder.recording == key { return recorder.stopRecording() }
+        guard recorder.recording == nil else { return }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("clipout-\(key).m4a")
+        voice.stop()
+        Task { [weak self] in
+            guard await SpeakingRecorder.allowed(), let self else { return }
+            do {
+                try recorder.record(to: url, key: key, seconds: 30) { [weak self] in
+                    self?.heardRepeat(id, url: url)
+                }
+            } catch {
+                withLine(id) { $0.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func heardRepeat(_ id: UUID, url: URL) {
+        listening.insert(id)
+        Task { [weak self] in
+            let text = try? await SpeakingRecorder.transcribe(url, language: Prefs.sourceLang)
+            try? FileManager.default.removeItem(at: url)
+            guard let self else { return }
+            listening.remove(id)
+            guard let text, !text.isEmpty else {
+                hints[id] = nil
+                withLine(id) { $0.error = L("In der Aufnahme wurde nichts erkannt.") }
+                return
+            }
+            withLine(id) { $0.error = nil }
+            drafts[id] = text
+            _ = practice(id, spoken: true)
+        }
     }
 
     // MARK: Lines
@@ -278,7 +612,7 @@ final class WritingModel: ObservableObject {
         let text = line.text.trimmingCharacters(in: .whitespaces)
         if text.isEmpty {
             withLine(id) { $0.check = nil; $0.error = nil; $0.checkedText = nil }
-        } else if text != line.checkedText {
+        } else if text != line.checkedText, Prefs.writingCheckOnLeave {
             check(id)
         }
         save()
@@ -298,10 +632,11 @@ final class WritingModel: ObservableObject {
             var failure: String?
             var by: String?
             do {
-                let (reply, checker) = try await WritingAI.check(line: text, before: before)
+                let (reply, checker) = try await WritingAI.check(line: text, before: before, spoken: doc.speaking != nil)
                 by = checker
                 result = LiveCheck.parse(reply, original: text,
-                                         date: Date().formatted(.iso8601.year().month().day()))
+                                         date: Date().formatted(.iso8601.year().month().day()),
+                                         strictness: Prefs.writingStrictness, maxGaps: Prefs.writingGaps)
                 if result == nil { failure = L("Die Antwort der KI war nicht lesbar.") }
             } catch {
                 failure = error.localizedDescription
@@ -314,6 +649,7 @@ final class WritingModel: ObservableObject {
                 line.off = []
                 line.attempts = []
                 line.practiced = false
+                line.skipped = false
                 line.collapsed = false
                 line.original = nil
                 if let by { line.checkedBy = by }
@@ -326,6 +662,14 @@ final class WritingModel: ObservableObject {
             checking.remove(id)
             tasks[id] = nil
             save()
+            switch (result, Prefs.writingReadAloud) {
+            case (.corrected(let sentence, _)?, "corrections"), (.corrected(let sentence, _)?, "all"):
+                voice.say(sentence, id: id)
+            case (.correct?, "all"):
+                voice.say(text, id: id)
+            default:
+                break
+            }
         }
     }
 
@@ -343,6 +687,7 @@ final class WritingModel: ObservableObject {
         docs[d].lines += [WritingLine(kind: .topic, text: topic), opening, answer]
         docs[d].conversation = topic
         docs[d].role = role
+        docs[d].reading = nil
         reply(opening.id)
         save()
         return answer.id
@@ -353,7 +698,75 @@ final class WritingModel: ObservableObject {
         guard let d = docs.firstIndex(where: { $0.id == currentID }) else { return }
         docs[d].conversation = nil
         docs[d].role = nil
+        docs[d].reading = nil
         save()
+    }
+
+    // MARK: Summary
+
+    /// Starts a summary in the current text: a divider, the AI's text to
+    /// read and an empty line for your summary (returned).
+    func startSummary(kind: Summary.Kind, length: Summary.Length) -> UUID? {
+        guard let d = docs.firstIndex(where: { $0.id == currentID }) else { return nil }
+        while let last = docs[d].lines.last, last.kind == .text, last.text.isEmpty, last.check == nil {
+            docs[d].lines.removeLast()
+        }
+        let story = WritingLine(kind: .story)
+        let answer = WritingLine()
+        let label = "\(Self.name(of: kind)) · \(Self.name(of: length))"
+        docs[d].lines += [WritingLine(kind: .reading, text: label), story, answer]
+        docs[d].conversation = nil
+        docs[d].role = nil
+        docs[d].reading = WritingDoc.Reading(kind: kind, length: length)
+        tell(story.id)
+        save()
+        return answer.id
+    }
+
+    static func name(of kind: Summary.Kind) -> String {
+        switch kind {
+        case .story: L("Geschichte")
+        case .scene: L("Alltagsszene")
+        case .news: L("Nachricht")
+        }
+    }
+
+    static func name(of length: Summary.Length) -> String {
+        switch length {
+        case .short: L("kurz")
+        case .medium: L("mittel")
+        case .long: L("lang")
+        }
+    }
+
+    /// Lets the AI write the text `id` to summarize.
+    func tell(_ id: UUID) {
+        guard let doc = docs.first(where: { $0.lines.contains { $0.id == id } }) else { return }
+        // Back in plain writing, a failed text is tried again as a story.
+        let reading = doc.reading ?? WritingDoc.Reading(kind: .story, length: .medium)
+        replying.insert(id)
+        withLine(id) { $0.error = nil }
+        voice.warmUp()
+        Task { [weak self] in
+            var text: String?
+            var failure: String?
+            do {
+                text = try await WritingAI.tell(reading.kind, length: reading.length)
+                if text?.isEmpty ?? true { failure = L("Die Antwort der KI war leer.") }
+            } catch {
+                failure = error.localizedDescription
+            }
+            guard let self else { return }
+            withLine(id) { line in
+                if let text, failure == nil { line.text = text }
+                line.error = failure
+            }
+            if let text, failure == nil {
+                if Prefs.summaryReadAloud { voice.say(text, id: id, reveal: true) } else { voice.appear(text, id: id) }
+            }
+            replying.remove(id)
+            save()
+        }
     }
 
     /// Lets the AI write the turn `id`, from the conversation above it.
@@ -366,12 +779,13 @@ final class WritingModel: ObservableObject {
             switch line.kind {
             case .ai: return Conversation.Turn(fromAI: true, text: line.text)
             case .text: return Conversation.Turn(fromAI: false, text: line.text)
-            case .topic: return nil
+            case .topic, .reading, .story: return nil
             }
         }
         let role = doc.role
         replying.insert(id)
         withLine(id) { $0.error = nil }
+        voice.warmUp()
         Task { [weak self] in
             var text: String?
             var failure: String?
@@ -386,6 +800,10 @@ final class WritingModel: ObservableObject {
                 if let text, failure == nil { line.text = text }
                 line.error = failure
             }
+            // Word by word: read aloud, or only appearing.
+            if let text, failure == nil {
+                if Prefs.talkReadAloud { voice.say(text, id: id, reveal: true) } else { voice.appear(text, id: id) }
+            }
             replying.remove(id)
             save()
         }
@@ -397,10 +815,13 @@ final class WritingModel: ObservableObject {
     }
 
     /// Checks a practice try against the corrected sentence; true when right.
-    func practice(_ id: UUID) -> Bool {
+    /// `spoken`: the try is what speech recognition heard. Its punctuation
+    /// and capitals are the recognition's, so only the words count.
+    func practice(_ id: UUID, spoken: Bool = false) -> Bool {
         let attempt = (drafts[id] ?? "").trimmingCharacters(in: .whitespaces)
         guard !attempt.isEmpty, let line = line(id), case .corrected(let sentence, _)? = line.check else { return false }
-        let right = LiveCheck.matches(attempt, sentence)
+        let strictness = spoken ? .relaxed : Prefs.writingPracticeStrictness
+        let right = LiveCheck.matches(attempt, sentence, strictness, spoken: spoken)
         withLine(id) { line in
             if right {
                 hints[id] = nil
@@ -411,13 +832,28 @@ final class WritingModel: ObservableObject {
                 line.text = sentence
                 line.checkedText = sentence
             } else {
-                hints[id] = LiveCheck.difference(attempt, sentence)
+                hints[id] = LiveCheck.difference(attempt, sentence, strictness, spoken: spoken)
                 line.attempts.append(attempt)
             }
         }
         drafts[id] = nil
         save()
         return right
+    }
+
+    /// Practice optional: takes the corrected sentence over without writing it.
+    func skip(_ id: UUID) {
+        guard let line = line(id), case .corrected(let sentence, _)? = line.check else { return }
+        withLine(id) { line in
+            line.practiced = true
+            line.skipped = true
+            line.original = line.text
+            line.text = sentence
+            line.checkedText = sentence
+        }
+        hints[id] = nil
+        drafts[id] = nil
+        save()
     }
 
     func toggleCollapsed(_ id: UUID) {
@@ -434,7 +870,7 @@ final class WritingModel: ObservableObject {
                 var tags: [String] = []
                 if case .corrected(_, let row?) = first { tags = row.tags }
                 return WritingRecord(date: line.checkedAt ?? doc.created, correct: first == .correct, tags: tags,
-                                     tries: line.practiced ? line.attempts.count + 1 : nil)
+                                     tries: line.practiced && !line.skipped ? line.attempts.count + 1 : nil)
             }
         }
     }
@@ -514,8 +950,14 @@ enum MistakeColor {
 struct WritingView: View {
     @ObservedObject var controller: AppController
     @ObservedObject var model: WritingModel
+    /// The Speaking tab: its own texts, each one a task you answer aloud.
+    var speaking = false
     @AppStorage(Prefs.writingEngineKey) private var engine = "claude"
     @AppStorage(Prefs.writingOllamaModelKey) private var ollamaModel = "qwen3:14b"
+    @AppStorage(Prefs.writingPracticeKey) private var practiceMode = "required"
+    @AppStorage(Prefs.writingHintAfterKey) private var hintAfter = 2
+    @AppStorage(Prefs.writingHideKey) private var hideWhileTyping = true
+    @AppStorage(Prefs.writingCheckOnKey) private var checkOn = "leave"
     @FocusState private var focus: UUID?
     /// The practice line under a correction, by the id of its line.
     @FocusState private var practiceFocus: UUID?
@@ -544,6 +986,7 @@ struct WritingView: View {
             }
         }
         .task { await model.refreshStatus() }
+        .onAppear { model.show(speaking: speaking) }
         .onChange(of: focus) { old, _ in
             if let old { model.leave(old) }
         }
@@ -555,6 +998,24 @@ struct WritingView: View {
                 }
             } cancel: {
                 model.choosingTopic = false
+            }
+        }
+        .sheet(isPresented: $model.choosingTask) {
+            TaskDialog { area in
+                model.choosingTask = false
+                withAnimation(.snappy) { model.newTask(area: area) }
+            } cancel: {
+                model.choosingTask = false
+            }
+        }
+        .sheet(isPresented: $model.choosingSummary) {
+            SummaryDialog { kind, length in
+                model.choosingSummary = false
+                if let next = model.startSummary(kind: kind, length: length) {
+                    withAnimation(.spring(duration: 0.4)) { focus = next }
+                }
+            } cancel: {
+                model.choosingSummary = false
             }
         }
     }
@@ -569,7 +1030,7 @@ struct WritingView: View {
                 .padding(.horizontal, 14).padding(.top, 14).padding(.bottom, 6)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(model.docs) { doc in
+                    ForEach(model.shownDocs) { doc in
                         HistoryRow(doc: doc, selected: doc.id == model.currentID) {
                             model.confirmingDelete = doc.id
                         }
@@ -584,14 +1045,20 @@ struct WritingView: View {
                 .padding(.horizontal, 8)
             }
             Button {
-                withAnimation(.snappy) { model.newDoc() }
-                focus = model.current?.lines.first?.id
+                if speaking {
+                    model.choosingTask = true
+                } else {
+                    withAnimation(.snappy) { model.newDoc() }
+                    focus = model.current?.lines.first?.id
+                }
             } label: {
-                Label(L("Neuer Text"), systemImage: "square.and.pencil")
+                Label(speaking ? L("Neue Aufgabe") : L("Neuer Text"),
+                      systemImage: speaking ? "mic.badge.plus" : "square.and.pencil")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
-            .tint(.purple)
+            .tint(speaking ? .teal : .purple)
+            .disabled(speaking && model.recorder.recording != nil)
             .padding(12)
         }
         .background(.background.secondary)
@@ -621,18 +1088,7 @@ struct WritingView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             .frame(width: 200)
-            Picker("", selection: Binding(
-                get: { model.current?.conversation == nil ? "write" : "talk" },
-                set: { mode in
-                    if mode == "talk" { model.choosingTopic = true } else { model.endConversation() }
-                })) {
-                Label(L("Schreiben"), systemImage: "square.and.pencil").tag("write")
-                Label(L("Gespräch"), systemImage: "bubble.left.and.bubble.right").tag("talk")
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 220)
-            .padding(.leading, 6)
+            if !speaking { modePicker }
             if engine == "ollama", let models = model.ollamaModels, !models.isEmpty {
                 Picker("", selection: $ollamaModel) {
                     ForEach(models, id: \.self) { Text($0).tag($0) }
@@ -656,6 +1112,29 @@ struct WritingView: View {
         .onChange(of: engine) { Task { await model.refreshStatus() } }
     }
 
+    private var modePicker: some View {
+            Picker("", selection: Binding(
+                get: {
+                    if model.current?.conversation != nil { return "talk" }
+                    return model.current?.reading == nil ? "write" : "summary"
+                },
+                set: { mode in
+                    switch mode {
+                    case "talk": model.choosingTopic = true
+                    case "summary": model.choosingSummary = true
+                    default: model.endConversation()
+                    }
+                })) {
+                Label(L("Schreiben"), systemImage: "square.and.pencil").tag("write")
+                Label(L("Gespräch"), systemImage: "bubble.left.and.bubble.right").tag("talk")
+                Label(L("Zusammenfassen"), systemImage: "book").tag("summary")
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 360)
+            .padding(.leading, 6)
+    }
+
     private var status: StatusDot.State {
         if !model.checking.isEmpty { return .busy }
         if engine == "claude" { return model.claudeFound ? .ready : .down }
@@ -677,21 +1156,38 @@ struct WritingView: View {
             ScrollView {
                 if let doc = model.current {
                   VStack(spacing: 0) {
+                    if doc.speaking != nil {
+                        roundPanel(doc, round: 0)
+                            .padding(.horizontal, 40).padding(.top, 20)
+                    }
                     LazyVStack(alignment: .leading, spacing: 0) {
                         let numbers = lineNumbers(doc)
                         ForEach(doc.lines) { line in
                             Group {
                                 switch line.kind {
                                 case .text: lineView(line, number: numbers[line.id] ?? 0)
-                                case .ai: AITurn(line: line, writing: model.replying.contains(line.id)) {
-                                    model.reply(line.id)
+                                case .ai:
+                                    if doc.speaking != nil {
+                                        // In the Speaking tab an AI turn is a round of its own.
+                                        roundPanel(doc, round: (doc.lines.filter { $0.kind == .ai }
+                                            .firstIndex { $0.id == line.id } ?? 0) + 1)
+                                    } else {
+                                        AITurn(line: line, writing: model.replying.contains(line.id), voice: model.voice) {
+                                            model.reply(line.id)
+                                        }
+                                    }
+                                case .topic: TopicDivider(label: L("Gespräch: %@", line.text),
+                                                          icon: "bubble.left.and.bubble.right.fill")
+                                case .reading: TopicDivider(label: L("Zusammenfassen: %@", line.text), icon: "book.fill")
+                                case .story: StoryBlock(line: line, writing: model.replying.contains(line.id),
+                                                        voice: model.voice) {
+                                    model.tell(line.id)
                                 }
-                                case .topic: TopicDivider(topic: line.text)
                                 }
                             }
                             .id(line.id)
                             .contextMenu {
-                                if line.kind != .text {
+                                if line.kind != .text, doc.speaking == nil {
                                     Button(L("Löschen"), role: .destructive) { delete(line.id) }
                                 }
                             }
@@ -701,6 +1197,22 @@ struct WritingView: View {
                     // The whole width beside the history, with a margin.
                     .padding(.horizontal, 40).padding(.vertical, 20)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    if let spoken = doc.speaking, spoken.last.transcript != nil {
+                        Button {
+                            model.continueTalk(doc.id)
+                        } label: {
+                            Label(L("Gespräch geht weiter"), systemImage: "arrow.turn.down.right")
+                                .padding(.horizontal, 10).padding(.vertical, 4)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.teal)
+                        .controlSize(.large)
+                        .disabled(model.speakingStep[doc.id] != nil || model.recorder.recording != nil)
+                        .help(L("Die Person reagiert auf deine Antwort und fragt nach."))
+                    }
+                    // Room below the last line: what you write stays in the
+                    // middle of the window, not at its bottom edge.
+                    Color.clear.frame(height: 240)
                     Color.clear.frame(height: 1).id(Self.bottomID)
                   }
                 }
@@ -801,13 +1313,19 @@ struct WritingView: View {
                     .frame(width: 22, alignment: .trailing)
                 // Vertical: a long sentence wraps instead of being cut off.
                 // Enter still means "next line" (no line break in a line).
-                TextField(number == 1 ? L("Schreib hier … Enter prüft die Zeile.") : "",
+                TextField(number == 1 ? (checkOn == "key" ? L("Schreib hier … ⌘↩ prüft die Zeile.")
+                                                          : L("Schreib hier … Enter prüft die Zeile.")) : "",
                           text: model.text(of: line.id), axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(.system(size: 17, design: .serif))
                     .lineLimit(1...8)
                     .focused($focus, equals: line.id)
-                    .onKeyPress(.return) {
+                    .onKeyPress(keys: [.return]) { press in
+                        // ⌘↩ checks the line now and stays in it.
+                        if press.modifiers.contains(.command) {
+                            if !line.text.trimmingCharacters(in: .whitespaces).isEmpty { model.check(line.id) }
+                            return .handled
+                        }
                         if let next = model.lineAfter(line.id) { focus = next }
                         return .handled
                     }
@@ -830,9 +1348,13 @@ struct WritingView: View {
                     .transition(.opacity)
                 }
                 if line.check == .correct, line.checkedText == line.text.trimmingCharacters(in: .whitespaces) {
+                    SpeakButton(voice: model.voice, id: line.id, text: line.text)
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(.green)
                         .transition(.scale.combined(with: .opacity))
+                }
+                if done {
+                    SpeakButton(voice: model.voice, id: line.id, text: line.text)
                 }
                 if done, line.row != nil {
                     AnkiButton(line: line, sending: model.sending.contains(line.id)) {
@@ -861,7 +1383,7 @@ struct WritingView: View {
                     RightCorner()
                         .stroke(Color.green.opacity(0.75), style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
                         .overlay(alignment: .trailing) {
-                            TriesBadge(tries: line.attempts.count + 1)
+                            TriesBadge(tries: line.attempts.count + 1, skipped: line.skipped)
                                 .offset(x: 10)
                         }
                         .padding(.vertical, 1)
@@ -886,8 +1408,9 @@ struct WritingView: View {
                     .padding(.leading, 34)
                 } else if !done, case .corrected(let sentence, let row)? = line.check {
                     VStack(alignment: .leading, spacing: 8) {
-                        let hidden = !line.practiced && !(model.drafts[line.id] ?? "").isEmpty
-                        CorrectionCard(line: line, sentence: sentence, row: row,
+                        let hidden = hideWhileTyping && practiceMode != "off" && !line.practiced
+                            && !(model.drafts[line.id] ?? "").isEmpty
+                        CorrectionCard(line: line, sentence: sentence, row: row, voice: model.voice,
                                        sending: model.sending.contains(line.id),
                                        toggle: { model.toggleGap(line.id, $0) },
                                        send: { Task { await model.send(line.id, with: controller) } },
@@ -904,8 +1427,19 @@ struct WritingView: View {
                             }
                             .allowsHitTesting(!hidden)
                             .animation(.easeInOut(duration: 0.25), value: hidden)
+                        if practiceMode != "off" {
                         PracticeView(line: line, sentence: sentence, draft: model.draft(of: line.id),
-                                     hint: model.hints[line.id], focus: $practiceFocus) {
+                                     hint: model.hints[line.id], hintAfter: hintAfter, focus: $practiceFocus,
+                                     speak: speaking ? { model.repeatAloud(line.id) } : nil,
+                                     recordingNow: model.recorder.recording == "practice-\(line.id.uuidString)",
+                                     recognizing: model.listening.contains(line.id),
+                                     // Speaking: after 5 wrong tries you may take it over anyway.
+                                     skip: practiceMode == "optional" || (speaking && Prefs.speakingAcceptAfter > 0 && line.attempts.count >= Prefs.speakingAcceptAfter) ? {
+                                         withAnimation(.spring(duration: 0.35)) {
+                                             model.skip(line.id)
+                                             if let next = model.neighbour(of: line.id, by: 1) { focus = next }
+                                         }
+                                     } : nil) {
                             withAnimation(.spring(duration: 0.35)) {
                                 if model.practice(line.id) {
                                     // On to the line below, if there is one: no new line.
@@ -914,6 +1448,7 @@ struct WritingView: View {
                                     practiceFocus = line.id
                                 }
                             }
+                        }
                         }
                     }
                     .padding(.leading, 34)
@@ -934,6 +1469,16 @@ struct WritingView: View {
         withAnimation(.spring(duration: 0.3)) {
             let next = model.deleteLine(id)
             focus = next
+        }
+    }
+
+    @ViewBuilder
+    private func roundPanel(_ doc: WritingDoc, round index: Int) -> some View {
+        if let spoken = doc.speaking, spoken.rounds.indices.contains(index) {
+            let isLast = index == spoken.rounds.count - 1
+            SpeakingPanel(id: doc.id, round: spoken.rounds[index], index: index, isLast: isLast,
+                          step: isLast ? model.speakingStep[doc.id] : nil, error: isLast ? spoken.error : nil,
+                          model: model, recorder: model.recorder)
         }
     }
 
@@ -969,6 +1514,7 @@ private struct RightCorner: Shape {
 private struct AITurn: View {
     let line: WritingLine
     let writing: Bool
+    @ObservedObject var voice: WritingVoice
     let retry: () -> Void
 
     var body: some View {
@@ -979,19 +1525,27 @@ private struct AITurn: View {
                 .frame(width: 24, height: 24)
                 .background(Circle().fill(Color.purple.gradient))
             Group {
-                if writing {
+                // Dots until the first word is spoken.
+                if writing || voice.shown[line.id] == 0 {
                     CheckingDots(label: L("schreibt …"))
                 } else if let error = line.error {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                         Text(error).font(.caption).foregroundStyle(.secondary)
-                        Button(L("Erneut versuchen"), action: retry).controlSize(.small)
+                        Button(action: retry) {
+                            Label(L("Erneut versuchen"), systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(SoftButtonStyle(tint: .accentColor))
+                        .controlSize(.small)
                     }
                 } else {
-                    Text(line.text)
-                        .font(.system(size: 16, design: .serif))
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        RevealedText(text: line.text, shown: voice.shown[line.id])
+                            .font(.system(size: 16, design: .serif))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                        SpeakButton(voice: voice, id: line.id, text: line.text)
+                    }
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
@@ -1005,14 +1559,15 @@ private struct AITurn: View {
     }
 }
 
-/// Where a conversation starts.
+/// Where a conversation or a summary starts.
 private struct TopicDivider: View {
-    let topic: String
+    let label: String
+    let icon: String
 
     var body: some View {
         HStack(spacing: 10) {
             Rectangle().fill(Color.purple.opacity(0.3)).frame(height: 1)
-            Label(L("Gespräch: %@", topic), systemImage: "bubble.left.and.bubble.right.fill")
+            Label(label, systemImage: icon)
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.purple)
                 .padding(.horizontal, 10).padding(.vertical, 4)
@@ -1021,6 +1576,163 @@ private struct TopicDivider: View {
         }
         .padding(.leading, 34)
         .padding(.vertical, 12)
+    }
+}
+
+/// The text to summarize: a card across the whole width, appearing word by
+/// word as it is read aloud.
+private struct StoryBlock: View {
+    let line: WritingLine
+    let writing: Bool
+    @ObservedObject var voice: WritingVoice
+    let retry: () -> Void
+
+    var body: some View {
+        Group {
+            if writing || voice.shown[line.id] == 0 {
+                CheckingDots(label: L("schreibt …"))
+            } else if let error = line.error {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text(error).font(.caption).foregroundStyle(.secondary)
+                    Button(action: retry) {
+                            Label(L("Erneut versuchen"), systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(SoftButtonStyle(tint: .accentColor))
+                        .controlSize(.small)
+                }
+            } else {
+                VStack(alignment: .trailing, spacing: 6) {
+                    RevealedText(text: line.text, shown: voice.shown[line.id])
+                        .font(.system(size: 16, design: .serif))
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    SpeakButton(voice: voice, id: line.id, text: line.text)
+                }
+            }
+        }
+        .padding(.horizontal, 18).padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.purple.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.purple.opacity(0.2)))
+        .padding(.leading, 34)
+        .padding(.vertical, 8)
+    }
+}
+
+/// Where a new speaking task takes place: by chance, a scene from the
+/// list, or one of your own.
+private struct TaskDialog: View {
+    let start: (String?) -> Void
+    let cancel: () -> Void
+    /// nil: by chance.
+    @State private var chosen: String?
+    @State private var own = ""
+
+    private var ownScene: String { own.trimmingCharacters(in: .whitespaces) }
+    private let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L("Neue Aufgabe")).font(.title3.weight(.semibold))
+            Text(L("Wo soll die Situation spielen? Die KI erfindet dazu eine Aufgabe."))
+                .font(.callout).foregroundStyle(.secondary)
+            option(L("Zufällig – die KI wählt"), icon: "dice.fill", selected: chosen == nil && ownScene.isEmpty) {
+                chosen = nil
+                own = ""
+            }
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 6) {
+                    ForEach(Speaking.areas, id: \.self) { area in
+                        option(area, icon: nil, selected: chosen == area && ownScene.isEmpty) {
+                            chosen = area
+                            own = ""
+                        }
+                    }
+                }
+            }
+            .frame(height: 250)
+            HStack(spacing: 8) {
+                Text(L("Eigene Szene:")).foregroundStyle(.secondary)
+                TextField(L("z. B. Im Supermarkt an der Kasse"), text: $own)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(startChosen)
+            }
+            HStack {
+                Spacer()
+                Button(L("Abbrechen"), role: .cancel, action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                Button(L("Starten"), action: startChosen)
+                    .buttonStyle(.borderedProminent)
+                    .tint(.teal)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 520)
+    }
+
+    private func option(_ title: String, icon: String?, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                if let icon { Image(systemName: icon).foregroundStyle(.teal) }
+                Text(title).font(.callout).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if selected { Image(systemName: "checkmark.circle.fill").foregroundStyle(.teal) }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? Color.teal.opacity(0.16) : Color.secondary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func startChosen() {
+        start(ownScene.isEmpty ? chosen : ownScene)
+    }
+}
+
+/// Choosing a text to summarize: what kind and how long.
+private struct SummaryDialog: View {
+    let start: (Summary.Kind, Summary.Length) -> Void
+    let cancel: () -> Void
+    @State private var kind = Summary.Kind.story
+    @State private var length = Summary.Length.medium
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L("Was möchtest du zusammenfassen?")).font(.title3.weight(.semibold))
+            Text(L("Die KI schreibt einen Text. Lies ihn und fass ihn darunter Zeile für Zeile zusammen. Geprüft wird nur die Grammatik."))
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Form {
+                Picker(L("Textart"), selection: $kind) {
+                    ForEach(Summary.Kind.allCases, id: \.self) { Text(WritingModel.name(of: $0)).tag($0) }
+                }
+                .pickerStyle(.radioGroup)
+                Picker(L("Länge"), selection: $length) {
+                    ForEach(Summary.Length.allCases, id: \.self) {
+                        Text(L("%@ (~%d Wörter)", WritingModel.name(of: $0), $0.words)).tag($0)
+                    }
+                }
+                .pickerStyle(.radioGroup)
+            }
+            HStack {
+                Spacer()
+                Button(L("Abbrechen"), role: .cancel, action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                Button(L("Starten")) { start(kind, length) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.purple)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 420)
     }
 }
 
@@ -1113,8 +1825,24 @@ private struct TopicDialog: View {
 /// How many tries a practised line took: green at the first, else orange.
 private struct TriesBadge: View {
     let tries: Int
+    /// Taken over without practice: an arrow instead of a number.
+    var skipped = false
 
     var body: some View {
+        if skipped {
+            Image(systemName: "arrow.uturn.down")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Color.gray.gradient))
+                .overlay(Circle().strokeBorder(.background, lineWidth: 2))
+                .help(L("Übernommen, ohne zu üben"))
+        } else {
+            number
+        }
+    }
+
+    private var number: some View {
         Text("\(tries)")
             .font(.system(size: 11, weight: .bold, design: .rounded))
             .foregroundStyle(.white)
@@ -1192,14 +1920,22 @@ private struct PracticeView: View {
     @Binding var draft: String
     /// What the last wrong try got wrong.
     let hint: LiveCheck.Difference?
+    /// The hint shows from this wrong try on; 0: never.
+    let hintAfter: Int
     var focus: FocusState<UUID?>.Binding
+    /// Speaking tab: you say the sentence instead of writing it.
+    let speak: (() -> Void)?
+    let recordingNow: Bool
+    let recognizing: Bool
+    /// Practice optional: take the sentence over without writing it.
+    let skip: (() -> Void)?
     let submit: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             practice
-            // From the second wrong try on: the first one you work out alone.
-            if !line.practiced, line.attempts.count >= 2, let hint, !hintText(hint).isEmpty {
+            // From the chosen wrong try on: the ones before you work out alone.
+            if !line.practiced, hintAfter > 0, line.attempts.count >= hintAfter, let hint, !hintText(hint).isEmpty {
                 Label(hintText(hint), systemImage: "lightbulb.fill")
                     .font(.callout)
                     .foregroundStyle(.orange)
@@ -1207,6 +1943,42 @@ private struct PracticeView: View {
                     .transition(.opacity)
             }
         }
+    }
+
+    /// Say the sentence: what is recognized is the try.
+    private func spokenPractice(_ speak: @escaping () -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.turn.down.right")
+                    .foregroundStyle(.purple)
+                Button(action: speak) {
+                    Label(recordingNow ? L("Fertig") : (line.attempts.isEmpty ? L("Satz nachsprechen")
+                                                                               : L("Noch einmal (Versuch %d)", line.attempts.count + 1)),
+                          systemImage: recordingNow ? "stop.fill" : "mic.fill")
+                }
+                .buttonStyle(.bordered)
+                .tint(recordingNow ? .red : .purple)
+                .disabled(recognizing)
+                if recordingNow {
+                    RecordingSign()
+                } else if recognizing {
+                    CheckingDots(label: L("erkennt …"))
+                }
+                if let skip {
+                    Button(L("Übernehmen"), action: skip)
+                        .controlSize(.small)
+                        .help(L("Den richtigen Satz übernehmen, ohne ihn zu sprechen"))
+                }
+            }
+            if let heard = line.attempts.last, !recordingNow, !recognizing {
+                Text(L("Gehört: „%@“", heard))
+                    .font(.callout).foregroundStyle(.secondary)
+                    .padding(.leading, 24)
+            }
+        }
+        .padding(.vertical, 5)
+        .modifier(Shake(times: CGFloat(line.attempts.count)))
+        .animation(.linear(duration: 0.4), value: line.attempts.count)
     }
 
     /// "Es fehlt: „ein bisschen mit“ · Statt „vibe“: „groove“"
@@ -1227,6 +1999,8 @@ private struct PracticeView: View {
                     .font(.callout.weight(.semibold))
                     .foregroundStyle(.green)
                     .transition(.scale.combined(with: .opacity))
+            } else if let speak {
+                spokenPractice(speak)
             } else {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.turn.down.right")
@@ -1242,6 +2016,11 @@ private struct PracticeView: View {
                             submit()
                             return .handled
                         }
+                    if let skip {
+                        Button(L("Übernehmen"), action: skip)
+                            .controlSize(.small)
+                            .help(L("Den richtigen Satz übernehmen, ohne ihn zu schreiben"))
+                    }
                 }
                 .padding(.vertical, 5)
                 .overlay(alignment: .bottom) {
@@ -1253,6 +2032,26 @@ private struct PracticeView: View {
             }
         }
         .padding(.leading, 16)
+    }
+}
+
+/// While you say a practice sentence: a pulsing red dot, the seconds so far
+/// and what to do.
+private struct RecordingSign: View {
+    @State private var start = Date()
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { context in
+            let elapsed = context.date.timeIntervalSince(start)
+            HStack(spacing: 8) {
+                Circle().fill(.red).frame(width: 10, height: 10)
+                    .opacity(Int(elapsed * 2) % 2 == 0 ? 1 : 0.25)
+                Text(String(format: "0:%02d", min(Int(elapsed), 30)))
+                    .font(.callout.weight(.semibold)).monospacedDigit().foregroundStyle(.red)
+                Text(L("Aufnahme läuft – sprich jetzt. Danach auf „Fertig“."))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
     }
 }
 
@@ -1276,6 +2075,7 @@ private struct CorrectionCard: View {
     let line: WritingLine
     let sentence: String
     let row: CorrectionRow?
+    let voice: WritingVoice
     let sending: Bool
     let toggle: (Int) -> Void
     let send: () -> Void
@@ -1328,6 +2128,8 @@ private struct CorrectionCard: View {
                     }
                 }
                 .transition(.opacity)
+                SpeakButton(voice: voice, id: line.id, text: sentence)
+                    .padding(.top, 2)
                 if row != nil {
                     Group {
                         if line.sent {
@@ -1386,7 +2188,7 @@ private struct HistoryRow: View {
 }
 
 /// Three dots pulsing one after the other while the AI checks a line.
-private struct CheckingDots: View {
+struct CheckingDots: View {
     var label = L("wird geprüft …")
 
     var body: some View {

@@ -13,14 +13,27 @@ public enum Conversation {
         }
     }
 
+    /// How the AI addresses you.
+    public enum Address: String, CaseIterable, Sendable {
+        /// As the scene would have it (a doctor says "Sie", a colleague "du").
+        case scene, du, sie
+    }
+
     /// `role`: who the AI plays in a scene; nil for a free topic.
-    public static func systemPrompt(topic: String, role: String?, learn: String) -> String {
+    /// `level`: how hard the AI's German is (A2, B1, B2).
+    public static func systemPrompt(topic: String, role: String?, learn: String,
+                                    level: String = "B1", address: Address = .scene) -> String {
         let part = role.map { "Du spielst in dieser Szene die Rolle: \($0). Bleib in deiner Rolle." }
             ?? "Du bist ein freundlicher Gesprächspartner und unterhältst dich über das Thema."
+        let addressing = switch address {
+        case .scene: ""
+        case .du: "\n- Duze den Lerner."
+        case .sie: "\n- Sieze den Lerner."
+        }
         return """
-        Du führst ein Gespräch auf \(learn) mit einem Lerner (Niveau B1). Thema: \(topic).
+        Du führst ein Gespräch auf \(learn) mit einem Lerner (Niveau \(level)). Thema: \(topic).
         \(part)
-        - Schreib einfaches, natürliches \(learn) auf B1-Niveau, so wie Muttersprachler im Alltag sprechen.
+        - Schreib einfaches, natürliches \(learn) auf \(level)-Niveau, so wie Muttersprachler im Alltag sprechen.\(addressing)
         - Antworte kurz: höchstens drei Sätze.
         - Reagiere auf den Inhalt dessen, was der Lerner schreibt, nicht auf seine Fehler. Korrigiere nichts.
         - Stell am Ende genau eine Frage, damit das Gespräch weitergeht.

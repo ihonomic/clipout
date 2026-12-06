@@ -537,3 +537,125 @@ func languageTextIsNotASecret(_ text: String) {
     let extra = LiveCheck.difference("Das habe ich zu zu lange stehen lassen", "Das habe ich zu lange stehen lassen.")
     #expect(extra.extra == ["zu"] && extra.missing.isEmpty)
 }
+
+@Test func strictnessLevels() {
+    let sentence = "Ja, ich habe Pedro Sánchez gesehen."
+    // Relaxed: only words.
+    #expect(LiveCheck.matches("ja ich habe pedro sanchez gesehen", sentence, .relaxed))
+    // Normal: capitals (but the first letter) and accents count, punctuation doesn't.
+    #expect(LiveCheck.matches("ja ich habe Pedro Sánchez gesehen", sentence, .normal))
+    #expect(!LiveCheck.matches("Ja ich habe pedro Sánchez gesehen", sentence, .normal))
+    #expect(!LiveCheck.matches("Ja ich habe Pedro Sanchez gesehen", sentence, .normal))
+    // Strict: punctuation and the first letter too; spacing, dash and emoji don't.
+    #expect(!LiveCheck.matches("Ja ich habe Pedro Sánchez gesehen.", sentence, .strict))
+    #expect(!LiveCheck.matches("ja, ich habe Pedro Sánchez gesehen.", sentence, .strict))
+    #expect(LiveCheck.matches("Ja , ich habe  Pedro Sánchez gesehen. 😅", sentence, .strict))
+    #expect(LiveCheck.matches("Das Geschirr - das bleibt.", "Das Geschirr – das bleibt.", .strict))
+    // The hint names the missing comma's word in strict mode.
+    let hint = LiveCheck.difference("Ja ich komme.", "Ja, ich komme.", .strict)
+    #expect(hint.changed.map { [$0.wrote, $0.should] } == [["Ja", "Ja,"]])
+}
+
+@Test func settingsShapeThePrompts() {
+    let one = LiveCheck.systemPrompt(learn: "Deutsch", mine: "Englisch", level: "C1", strictness: .strict, gaps: 1)
+    #expect(one.contains("C1-Niveau") && one.contains("Höchstens 1 Lücke (c1)") && one.contains("vor allem Kommas"))
+    #expect(LiveCheck.systemPrompt(learn: "Deutsch", mine: "Englisch", gaps: 3).contains("(c1, c2, c3)"))
+    // Gaps beyond the limit lose their card but stay corrected.
+    let reply = #"{"korrekt": false, "satz": "Ich habe es gestern gemacht.", "text": "Ich {{c1::habe::have}} es {{c2::gestern::yesterday}} gemacht.", "tipp": "(1) a (2) b", "tags": []}"#
+    if case .corrected(_, let row?)? = LiveCheck.parse(reply, original: "Ich hat es gemacht gestern.", date: "x", maxGaps: 1) {
+        #expect(row.cardCount == 1 && !row.backExtra.contains("(2)"))
+    } else {
+        Issue.record("no row")
+    }
+    // Strict: a missing comma is a correction.
+    let comma = #"{"korrekt": false, "satz": "Ja, ich komme.", "text": "", "tipp": "", "tags": []}"#
+    #expect(LiveCheck.parse(comma, original: "Ja ich komme.", date: "x", strictness: .strict) != .correct)
+    let talk = Conversation.systemPrompt(topic: "Café", role: nil, learn: "Deutsch", level: "A2", address: .sie)
+    #expect(talk.contains("A2-Niveau") && talk.contains("Sieze"))
+}
+
+@Test func speechRevealsWholeWords() {
+    let text = "Hallo! Was darf es sein?"
+    #expect(SpeechTiming.words(text).map(\.end) == [6, 10, 15, 18, 24])
+    #expect(SpeechTiming.revealed(text, fraction: 0) == 0)
+    #expect(SpeechTiming.revealed(text, fraction: 0.01) == 6)          // the first word as it starts
+    #expect(SpeechTiming.revealed(text, fraction: 1) == text.count)
+    let half = SpeechTiming.revealed(text, fraction: 0.5)
+    #expect(half > 6 && half < 24 && [10, 15, 18].contains(half))
+    #expect(SpeechTiming.characters("Grüß 👋 dich", utf16: 7) == 6)
+}
+
+@Test func summaryPromptFollowsTheChoice() {
+    let prompt = Summary.systemPrompt(kind: .news, length: .long, learn: "Deutsch", level: "A2")
+    #expect(prompt.contains("Zeitungsnachricht") && prompt.contains("250 Wörter") && prompt.contains("A2-Niveau"))
+    #expect(Summary.Length.short.words < Summary.Length.medium.words)
+}
+
+@Test func speakingTaskAndRating() {
+    let task = Speaking.parseTask(#"Hier: {"aufgabe": "Die Personalabteilung fragt dich …", "sekunden": 90}"#, fallbackSeconds: 120)
+    #expect(task?.task == "Die Personalabteilung fragt dich …" && task?.seconds == 90)
+    #expect(Speaking.parseTask(#"{"aufgabe": "x", "sekunden": 5000}"#, fallbackSeconds: 120)?.seconds == 600)
+    #expect(Speaking.parseTask(#"{"aufgabe": ""}"#, fallbackSeconds: 120) == nil)
+    #expect(Speaking.taskPrompt(learn: "Deutsch", level: "B2", seconds: 60).contains("60 Sekunden"))
+    let rating = Speaking.parseRating(#"{"prozent": 49, "niveau": "b1"}"#)
+    #expect(rating?.percent == 49 && rating?.level == "B1")
+    #expect(Speaking.parseRating(#"{"prozent": 49, "niveau": "D7"}"#) == nil)
+    #expect(Speaking.sentences("Ich bin krank. Mein Kind auch! Und dann") == ["Ich bin krank.", "Mein Kind auch!", "Und dann"])
+}
+
+@Test func spokenLinesForgiveRecognition() {
+    #expect(LiveCheck.systemPrompt(learn: "Deutsch", mine: "Englisch", spoken: true).contains("Spracherkennung"))
+    #expect(!LiveCheck.systemPrompt(learn: "Deutsch", mine: "Englisch").contains("Spracherkennung"))
+    let user = Speaking.followUpUser(task: "Nachbar", rounds: [("Was war los?", "Party")])
+    #expect(user.contains("Du: Was war los?") && user.contains("Lerner: Party"))
+    #expect(Speaking.followUpPrompt(learn: "Deutsch", level: "B1", seconds: 90).contains("90 Sekunden"))
+}
+
+@Test func spokenPracticeForgivesWhatRecognitionMixesUp() {
+    let sentence = "Was mache ich nächstes Mal, damit du nach zehn Uhr schlafen kannst?"
+    #expect(LiveCheck.matches("Was machen ich nächste Mal, damit du nach 10:00 Uhr schlafen kannst?", sentence, spoken: true))
+    #expect(!LiveCheck.matches("Was machen ich nächste Mal, damit du nach 10:00 Uhr schlafen kannst?", sentence))
+    // Close enough as a whole counts; another sentence does not.
+    #expect(LiveCheck.matches("Was mache ich nächstes Mal, damit du nach zehn Uhr schläfst?", sentence, spoken: true))
+    let difference = LiveCheck.difference("Also beendet wir die Feier früh", "Also beenden wir die Feier früher", spoken: true)
+    #expect(!difference.changed.isEmpty)
+}
+
+@Test func spokenPracticeForgivesALetterInLongWords() {
+    let sentence = "Natürlich, natürlich, bitte klingel, wenn ich dich störe."
+    #expect(LiveCheck.matches("Natürlich natürlich bitte klinge, wenn ich dich störe.", sentence, spoken: true))
+    #expect(LiveCheck.matches("Natürlich natürlich bitte klingel, wenn ich dir störe.", sentence, spoken: true))
+    #expect(LiveCheck.matches("Also beenden wir die Ferien früher", "Also beenden wir die Feier früher", spoken: true))
+    #expect(LiveCheck.difference("bitte klinge", "bitte klingel", spoken: true).changed.isEmpty)
+}
+
+@Test func spokenPracticeForgivesSplitCompounds() {
+    let sentence = "Mein Datenvolumen war aufgebraucht."
+    #expect(LiveCheck.matches("Mein Daten Volumen war aufgebraucht.", sentence, spoken: true))
+    #expect(LiveCheck.matches("Mein Datavolumen war aufgebracht.", sentence, spoken: true))
+    #expect(LiveCheck.matches("Mein Datenvolumen war auf gebraucht.", sentence, spoken: true))
+    #expect(LiveCheck.matches("Ich gehe zum Kranken Haus.", "Ich gehe zum Krankenhaus.", spoken: true))
+    #expect(LiveCheck.matches("Meine Data Volume war aufgebraucht.", sentence, spoken: true))
+    #expect(LiveCheck.matches("Meine Data Volume war aufgebracht.", sentence, spoken: true))
+    #expect(LiveCheck.matches("Mein Datenvolumen ist aufgebraucht.", sentence, spoken: true))
+    #expect(!LiveCheck.matches("Internet Datei hat abgelaufen.", sentence, spoken: true))
+    #expect(!LiveCheck.matches("Ich habe kein Internet mehr.", sentence, spoken: true))
+}
+
+@Test func speakingTasksVary() {
+    let user = Speaking.taskUser(area: "Bank", avoid: ["Dein Nachbar klingelt …"])
+    #expect(user.contains("Bank") && user.contains("- Dein Nachbar klingelt …"))
+    #expect(!Speaking.taskUser(area: "Bank", avoid: []).contains("schon"))
+    #expect(Speaking.areas.count >= 20)
+}
+
+@Test func longTextsAreVoicedSentenceBySentence() {
+    let text = "Hallo! Dein Datenvolumen ist aufgebraucht. Was möchtest du jetzt tun?"
+    let parts = SpeechTiming.chunks(text)
+    #expect(parts.map(\.text) == ["Hallo! Dein Datenvolumen ist aufgebraucht.", "Was möchtest du jetzt tun?"])
+    for part in parts {
+        let start = text.index(text.startIndex, offsetBy: part.start)
+        #expect(text[start...].hasPrefix(part.text))
+    }
+    #expect(SpeechTiming.chunks("Ja.").map(\.text) == ["Ja."])
+}

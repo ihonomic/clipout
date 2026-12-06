@@ -1,3 +1,4 @@
+import ClipoutCore
 import CryptoKit
 import Foundation
 import Security
@@ -18,11 +19,13 @@ enum Paths {
     static let legacyQueue = root.appendingPathComponent("queue.json")
     /// Texts from the writing editor (encrypted like the history).
     static let writing = root.appendingPathComponent("writing.sealed")
+    /// Recordings of your spoken answers.
+    static let speaking = root.appendingPathComponent("speaking", isDirectory: true)
 
     /// Only the user can read the folder: the history holds everything copied.
     static func ensure() {
         let fm = FileManager.default
-        for dir in [root, clips, media] {
+        for dir in [root, clips, media, speaking] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
             try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         }
@@ -69,6 +72,23 @@ enum Prefs {
     static let writingEngineKey = "writingEngine"
     static let writingOllamaModelKey = "writingOllamaModel"
     static let mainTabKey = "mainTab"
+    static let writingStrictnessKey = "writingStrictness"
+    static let writingPracticeStrictnessKey = "writingPracticeStrictness"
+    static let writingLevelKey = "writingLevel"
+    static let writingClaudeModelKey = "writingClaudeModel"
+    static let writingCheckOnKey = "writingCheckOn"
+    static let writingPracticeKey = "writingPractice"
+    static let writingHintAfterKey = "writingHintAfter"
+    static let writingHideKey = "writingHide"
+    static let writingGapsKey = "writingGaps"
+    static let talkLevelKey = "talkLevel"
+    static let talkAddressKey = "talkAddress"
+    static let writingReadAloudKey = "writingReadAloud"
+    static let talkReadAloudKey = "talkReadAloud"
+    static let summaryLevelKey = "summaryLevel"
+    static let summaryReadAloudKey = "summaryReadAloud"
+    static let speakingSecondsKey = "speakingSeconds"
+    static let speakingAcceptAfterKey = "speakingAcceptAfter"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -90,6 +110,23 @@ enum Prefs {
             writingEngineKey: "claude",
             writingOllamaModelKey: "qwen3:14b",
             mainTabKey: "copy",
+            writingStrictnessKey: "relaxed",
+            writingPracticeStrictnessKey: "relaxed",
+            writingLevelKey: "B2",
+            writingClaudeModelKey: "opus",
+            writingCheckOnKey: "leave",
+            writingPracticeKey: "required",
+            writingHintAfterKey: 2,
+            writingHideKey: true,
+            writingGapsKey: 2,
+            talkLevelKey: "B1",
+            talkAddressKey: "scene",
+            writingReadAloudKey: "corrections",
+            talkReadAloudKey: true,
+            summaryLevelKey: "B1",
+            summaryReadAloudKey: true,
+            speakingSecondsKey: 0,
+            speakingAcceptAfterKey: 5,
         ])
     }
 
@@ -128,6 +165,36 @@ enum Prefs {
     /// The writing editor's AI: "claude" (Claude Code, your subscription) or "ollama".
     static var writingEngine: String { d.string(forKey: writingEngineKey) == "ollama" ? "ollama" : "claude" }
     static var writingOllamaModel: String { d.string(forKey: writingOllamaModelKey) ?? "qwen3:14b" }
+    // The writing editor's settings (the gear in its toolbar).
+    static var writingStrictness: Strictness { Strictness(rawValue: d.string(forKey: writingStrictnessKey) ?? "") ?? .relaxed }
+    static var writingPracticeStrictness: Strictness {
+        Strictness(rawValue: d.string(forKey: writingPracticeStrictnessKey) ?? "") ?? .relaxed
+    }
+    /// Level of the native-speaker version: B1, B2 or C1.
+    static var writingLevel: String { d.string(forKey: writingLevelKey) ?? "B2" }
+    /// opus, sonnet or haiku.
+    static var writingClaudeModel: String { d.string(forKey: writingClaudeModelKey) ?? "opus" }
+    /// "leave": a line is checked when you leave it; "key": only with ⌘↩.
+    static var writingCheckOnLeave: Bool { d.string(forKey: writingCheckOnKey) != "key" }
+    /// "required", "optional" (can be skipped) or "off".
+    static var writingPractice: String { d.string(forKey: writingPracticeKey) ?? "required" }
+    /// The practice hint shows from this wrong try on; 0: never.
+    static var writingHintAfter: Int { d.integer(forKey: writingHintAfterKey) }
+    static var writingHide: Bool { d.bool(forKey: writingHideKey) }
+    static var writingGaps: Int { min(max(d.integer(forKey: writingGapsKey), 1), 3) }
+    /// "off", "corrections" (the corrected sentence) or "all" (right lines too).
+    static var writingReadAloud: String { d.string(forKey: writingReadAloudKey) ?? "corrections" }
+    /// The AI's turns are read aloud (else they only appear word by word).
+    static var talkReadAloud: Bool { d.bool(forKey: talkReadAloudKey) }
+    static var talkLevel: String { d.string(forKey: talkLevelKey) ?? "B1" }
+    /// The text to summarize: how hard, and whether it is read aloud.
+    static var summaryLevel: String { d.string(forKey: summaryLevelKey) ?? "B1" }
+    static var summaryReadAloud: Bool { d.bool(forKey: summaryReadAloudKey) }
+    /// Time to speak; 0: the AI decides for each task.
+    static var speakingSeconds: Int { d.integer(forKey: speakingSecondsKey) }
+    /// From which attempt a spoken sentence can be accepted; 0: never.
+    static var speakingAcceptAfter: Int { d.integer(forKey: speakingAcceptAfterKey) }
+    static var talkAddress: Conversation.Address { Conversation.Address(rawValue: d.string(forKey: talkAddressKey) ?? "") ?? .scene }
     static var defaultCorrectionDeck: String { "\(L10n.languageName(sourceLang))::\(L("Korrekturen"))" }
 
     static let languages: [(code: String, name: String)] = [
