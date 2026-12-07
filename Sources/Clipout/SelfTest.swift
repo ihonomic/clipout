@@ -82,8 +82,7 @@ enum SelfTest {
             struct Card: Decodable { let modelName: String; let deckName: String; let fields: [String: Info.F]; let queue: Int }
             let cardIDs = ((try? await client.call("findCards", ["query": "tag:selbsttest"], as: [Int].self)) ?? nil) ?? []
             let cards = ((try? await client.call("cardsInfo", ["cards": cardIDs], as: [Card].self)) ?? nil) ?? []
-            // Both kinds of card; the one not chosen in Settings is suspended (queue -1).
-            for model in [CardModels.correction, CardModels.correctionSentence] {
+            for model in [CardModels.correction] {
                 let ofModel = cards.filter { $0.modelName == model }
                 guard let card = ofModel.first else { lines.append("In Anki: keine \(model)"); continue }
                 lines.append("In Anki: \(model) | \(card.deckName) | \(ofModel.count) Karte(n) | ausgesetzt: \(ofModel.allSatisfy { $0.queue == -1 }) | \(card.fields["Checklist"]?.value ?? card.fields["Audio"]?.value ?? "")")

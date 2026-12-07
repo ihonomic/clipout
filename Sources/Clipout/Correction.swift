@@ -57,8 +57,8 @@ final class CorrectionModel: ObservableObject {
     }
 }
 
-/// The notes for corrected sentences: a gap note and a whole-sentence note
-/// each, with audio when it is switched on. Shared by the text correction
+/// The notes for corrected sentences: a gap note each, with audio when it
+/// is switched on. Shared by the text correction
 /// and the writing editor, so both make the same cards.
 @MainActor
 func correctionNotes(for rows: [CorrectionRow], controller: AppController,
@@ -75,11 +75,9 @@ func correctionNotes(for rows: [CorrectionRow], controller: AppController,
                 audio = name
             }
         }
-        // Both kinds of card, gaps and whole sentence; Settings decides
-        // which one is active, the other is suspended after sending.
+        // Gap cards only: one card per mistake.
         let gapNote = Corrections.note(for: row, deck: deck, audioFile: audio)
         notes.append((gapNote, audio.map { [$0] } ?? []))
-        notes.append((Corrections.sentenceNote(from: gapNote), audio.map { [$0] } ?? []))
     }
     return notes
 }
@@ -98,7 +96,7 @@ enum CorrectionPrompt {
             Spalte 1 (Text): der Satz in der Muttersprachler-Version. Jeder wichtige Unterschied zu meinem Satz – ein Fehler oder eine Stelle, die ein Muttersprachler anders sagt – ist eine Cloze: {{c1::korrekte Form::Bedeutung auf \(mine) · Grammatikregel}}. Die Cloze ist so klein wie möglich, höchstens 3 Wörter: nur die Wörter, die falsch waren oder ihren Platz geändert haben; was schon richtig war, bleibt sichtbar. Ist der Fehler größer, kommt nur sein Kern in die Lücke (das Verb, die Präposition), der Rest steht korrigiert im Satz. Bei Wortstellungsfehlern nennt der Hinweis zusätzlich die Wörter der Lücke in der Grundform, alphabetisch: {{c1::Was heißt::what does … mean · heißen, was · W-Frage: Verb an Position 2}}.
             Spalte 2 (Back Extra): Original: <mein Originalsatz><br>Tipp: (1) <Erklärung zu c1> (3) <Erklärung zu c3> – auf \(learn). Einfache, klare Begründung in ganzen Sätzen, auch warum ein Muttersprachler es so sagt, nur für Lücken, bei denen der Hinweis in der Cloze nicht reicht; die Nummer ist die der Lücke. Braucht keine Lücke einen Tipp, entfällt „<br>Tipp: …“.
             Spalte 3 (Satz): dieselbe Muttersprachler-Version ohne Cloze-Markierungen.
-            Spalte 4 (Tags): Fehlerkategorien aus dieser Liste, mit Leerzeichen getrennt: Wortstellung Kasus Modalverb Passiv Reflexiv FalscherFreund Wortschatz Ausdruck TrennbaresVerb Rechtschreibung Verbform – plus das heutige Datum: \(today).
+            Spalte 4 (Tags): je Lücke eine Fehlerkategorie, in der Reihenfolge der Lücken (c1, c2, …), auch wenn sich eine wiederholt, mit Leerzeichen getrennt, aus dieser Liste: Wortstellung Kasus Modalverb Passiv Reflexiv FalscherFreund Wortschatz Ausdruck TrennbaresVerb Rechtschreibung Verbform – plus das heutige Datum: \(today).
 
             Regeln:
             - Höchstens 2 Clozes pro Satz: nur die Unterschiede, bei denen ich am meisten lerne (Grammatik, Wortschatz, Ausdruck, muttersprachliche Wendungen). Alle anderen Fehler korrigierst du im Satz, aber ohne Cloze.
@@ -117,7 +115,7 @@ enum CorrectionPrompt {
         Column 1 (Text): the sentence in its native-speaker version. Every important difference from my sentence – a mistake or a spot a native speaker would say differently – is a cloze: {{c1::correct form::meaning in \(mine) · grammar rule}}. The cloze is as small as possible, 3 words at most: only the words that were wrong or moved; what was already right stays visible. If the mistake is bigger, only its core goes into the gap (the verb, the preposition); the rest stands corrected in the sentence. For word-order mistakes the hint also lists the words of the gap in their base form, alphabetically: {{c1::Was heißt::what does … mean · heißen, was · W-question: verb in position 2}}.
         Column 2 (Back Extra): Original: <my original sentence><br>Tip: (1) <explanation for c1> (3) <explanation for c3> – in \(learn). A simple, clear reason in full sentences, including why a native speaker says it that way, only for gaps whose cloze hint isn't enough; the number is the gap's. If no gap needs a tip, leave out "<br>Tip: …".
         Column 3 (Sentence): the same native-speaker version without cloze markup.
-        Column 4 (Tags): error categories from this list, separated by spaces: WordOrder Case ModalVerb Passive Reflexive FalseFriend Vocabulary Expression SeparableVerb Spelling VerbForm – plus today's date: \(today).
+        Column 4 (Tags): one error category per gap, in the order of the gaps (c1, c2, …), even if one repeats, separated by spaces, from this list: WordOrder Case ModalVerb Passive Reflexive FalseFriend Vocabulary Expression SeparableVerb Spelling VerbForm – plus today's date: \(today).
 
         Rules:
         - At most 2 clozes per sentence: only the differences I learn the most from (grammar, vocabulary, expressions, native phrasing). Correct all other mistakes in the sentence, but without a cloze.
@@ -378,8 +376,7 @@ struct CorrectionView: View {
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .firstTextBaseline) {
-                        Text(L("%d Sätze · %d Karten", model.rowsToSend.count,
-                               Prefs.correctionMode == "sentence" ? model.rowsToSend.count : model.cardCount))
+                        Text(L("%d Sätze · %d Karten", model.rowsToSend.count, model.cardCount))
                             .font(.headline)
                             .contentTransition(.numericText())
                         Spacer()
@@ -488,6 +485,13 @@ struct CorrectionRowView: View {
     var toggle: (Int) -> Void = { _ in }
 
     private var cardCount: Int { row.withoutGaps(off).cardCount }
+    /// Tip and categories as they go to Anki: those of switched-off gaps left out.
+    private var shown: CorrectionRow { row.withoutGaps(off) }
+    private var tags: [String] {
+        var unique: [String] = []
+        for tag in shown.tags where !unique.contains(tag) { unique.append(tag) }
+        return unique
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -502,11 +506,11 @@ struct CorrectionRowView: View {
                 Text(cardCount == 1 ? L("1 Karte") : L("%d Karten", cardCount))
                     .font(.caption2).foregroundStyle(.secondary)
             }
-            if !row.backExtra.isEmpty {
+            if !shown.backExtra.isEmpty {
                 Text(back).font(.caption)
             }
-            if !row.tags.isEmpty {
-                Text(row.tags.joined(separator: " · ")).font(.caption2).foregroundStyle(.tertiary)
+            if !tags.isEmpty {
+                Text(tags.joined(separator: " · ")).font(.caption2).foregroundStyle(.tertiary)
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 9)
@@ -544,7 +548,7 @@ struct CorrectionRowView: View {
     /// "Original: …<br>Tipp: …" as on the card's back: the words the
     /// correction changed in red, the tip in green, the rest grey.
     private var back: AttributedString {
-        let plain = row.backExtra
+        let plain = shown.backExtra
             .replacing(#/(?i)<br\s*\/?>/#, with: "\n")
             .replacing(#/<[^>]+>/#, with: "")
         var result = AttributedString()

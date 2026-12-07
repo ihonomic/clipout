@@ -340,38 +340,6 @@ func languageTextIsNotASecret(_ text: String) {
     #expect(note.tags == ["clipout", "Ausdruck"])
 }
 
-@Test func sentenceCardListsRulesAndTheWordsToReplace() {
-    // A real note from the archive (01.10.).
-    let gapNote = AnkiNote(deckName: "Korrekturen", modelName: CardModels.correction, fields: [
-        "Text": "{{c1::Insgesamt ist es::all in all it is · Adverb auf Position 1 → Verb auf Position 2, kein Komma}} ein schönes Leben und mit Gott {{c2::verbunden zu sein::to be connected · Infinitivgruppe: Partizip, dann Partikel, dann Infinitiv}} ist eine {{c3::tolle und bereichernde Verpflichtung::great and enriching commitment · Adjektivendung nach „eine“; deutsche Konjunktion; Singular; Nomen groß}}.",
-        "Back Extra": "Original: Insgesamt, es ist eine schönes Leben und mit Gott zu verbunden ist eine tolles and lechtfertiges verpflichtungen zu sein.<br><span class=\"tip\">Tipp: Nach „Insgesamt“ kommt direkt das Verb.</span>",
-        "Sentence": "Insgesamt ist es ein schönes Leben und mit Gott verbunden zu sein ist eine tolle und bereichernde Verpflichtung.",
-        "Audio": "[sound:clipout-a.mp3]",
-    ], tags: ["clipout", "Wortstellung"])
-    let note = Corrections.sentenceNote(from: gapNote)
-    #expect(note.modelName == CardModels.correctionSentence)
-    #expect(note.deckName == "Korrekturen" && note.tags == gapNote.tags)
-    #expect(note.fields["Original"]?.hasPrefix("Insgesamt, es ist") == true)
-    #expect(note.fields["Tip"] == "Tipp: Nach „Insgesamt“ kommt direkt das Verb.")
-    // Blanks of one length, no English.
-    #expect(note.fields["Gaps"] == "_____ ein schönes Leben und mit Gott _____ ist eine _____.")
-    // One point per gap: its hint, word for word as on the gap card.
-    #expect(note.fields["Checklist"] == "<ol><li>all in all it is · Adverb auf Position 1 → Verb auf Position 2, kein Komma</li><li>to be connected · Infinitivgruppe: Partizip, dann Partikel, dann Infinitiv</li><li>great and enriching commitment · Adjektivendung nach „eine“; deutsche Konjunktion; Singular; Nomen groß</li></ol>")
-    #expect(note.fields["Audio"] == "[sound:clipout-a.mp3]")
-}
-
-
-@Test func numberedTipsGoOnTheirOwnLinesOnTheSentenceCard() {
-    let row = CorrectionRow(text: "Ich habe {{c1::einen Teil der Karten::some of the cards · Teil + Genitiv}} {{c2::gelernt::studied · Verb}}.",
-                            backExtra: "Original: Ich habe ein Teile karten gemacht<br>Tipp: (1) „Teil“ + Genitiv. (2) „gelernt“ passt besser.",
-                            sentence: "Ich habe einen Teil der Karten gelernt.", tags: [])
-    let note = Corrections.sentenceNote(from: Corrections.note(for: row, deck: "K", audioFile: nil))
-    #expect(note.fields["Tip"] == "Tipp:<br>(1) „Teil“ + Genitiv.<br>(2) „gelernt“ passt besser.")
-    // Unnumbered (older) tips stay as they are, parentheses inside included.
-    #expect(Corrections.numberedOnLines("Tipp: „gewachst“ (grow, wax) (1) x") == "Tipp: „gewachst“ (grow, wax) (1) x")
-    #expect(Corrections.numberedOnLines("") == "")
-}
-
 @Test func gapCardBackPicksItsOwnTip() {
     #expect(CardModels.correctionBack.contains("function clipoutTipForGap"))
     #expect(CardModels.correctionBack.contains("<div id=\"clipout-gaps\" hidden>{{Text}}</div>"))
@@ -658,4 +626,36 @@ func languageTextIsNotASecret(_ text: String) {
         #expect(text[start...].hasPrefix(part.text))
     }
     #expect(SpeechTiming.chunks("Ja.").map(\.text) == ["Ja."])
+}
+
+@Test func correctionsGoIntoTheSubDeckOfTheirRarestMistake() {
+    let parent = "Clipout (Korrekturen)"
+    let decks = [parent, "\(parent)::01 Verbform", "\(parent)::02 Ausdruck", "\(parent)::08 Kasus", "Clipout"]
+    // Two kinds of mistake: the rarer one (higher number) wins.
+    #expect(Corrections.subDeck(tags: ["clipout", "Verbform", "Kasus", "2026-12-07"], parent: parent, decks: decks)
+            == ("\(parent)::08 Kasus", false))
+    #expect(Corrections.subDeck(tags: ["Ausdruck"], parent: parent, decks: decks) == ("\(parent)::02 Ausdruck", false))
+    // A kind without a sub-deck yet gets the next number.
+    #expect(Corrections.subDeck(tags: ["clipout", "Passiv"], parent: parent, decks: decks) == ("\(parent)::09 Passiv", true))
+    // A tag not in the list: "Andere", made the first time, then reused.
+    #expect(Corrections.subDeck(tags: ["clipout", "Präposition"], parent: parent, decks: decks) == ("\(parent)::09 Andere", true))
+    #expect(Corrections.subDeck(tags: ["clipout"], parent: parent, decks: decks + ["\(parent)::12 Andere"]) == ("\(parent)::12 Andere", false))
+    // A deck without sub-decks: the deck itself.
+    #expect(Corrections.subDeck(tags: ["Kasus"], parent: parent, decks: [parent]) == (parent, false))
+}
+
+@Test func aSwitchedOffGapTakesItsTipAndCategoryAlong() {
+    let row = CorrectionRow(text: "Die Idee mit der {{c1::Gruppierung::grouping · nach}} {{c2::ist::is · Position 2}} gut.",
+                            backExtra: "Original: Dieser Idee gut sind<br>Tipp: (1) Gruppierung. (2) Verb an Position 2.",
+                            sentence: "Die Idee mit der Gruppierung ist gut.", tags: ["Ausdruck", "Wortstellung", "2026-12-07"])
+    let without2 = row.withoutGaps([2])
+    #expect(without2.tags == ["Ausdruck", "2026-12-07"])
+    #expect(without2.backExtra == "Original: Dieser Idee gut sind<br>Tipp: (1) Gruppierung.")
+    #expect(row.withoutGaps([1]).tags == ["Wortstellung", "2026-12-07"])
+    // The same category for two gaps: it stays while one of them is on.
+    let twice = CorrectionRow(text: "{{c1::a}} {{c2::b}}", backExtra: "", sentence: "a b", tags: ["Kasus", "Kasus", "2026-12-07"])
+    #expect(twice.withoutGaps([1]).tags == ["Kasus", "2026-12-07"])
+    // Not one category per gap: which is which is unknown, all stay.
+    let unclear = CorrectionRow(text: "{{c1::a}} {{c2::b}}", backExtra: "", sentence: "a b", tags: ["Kasus", "2026-12-07"])
+    #expect(unclear.withoutGaps([1]).tags == ["Kasus", "2026-12-07"])
 }

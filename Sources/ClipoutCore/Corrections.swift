@@ -25,10 +25,12 @@ public struct CorrectionRow: Codable, Equatable, Sendable {
     public var cardCount: Int { Set(Corrections.gaps(in: text).map(\.number)).count }
 
     /// The row with these gaps switched off: they stay corrected in the
-    /// sentence but get no card, and their numbered tips ("(3) …") go too.
+    /// sentence but get no card, and their numbered tips ("(3) …") and
+    /// their error categories go too.
     public func withoutGaps(_ off: Set<Int>) -> CorrectionRow {
         guard !off.isEmpty else { return self }
         var row = self
+        row.tags = Corrections.droppingTags(off, from: tags, gaps: Corrections.gaps(in: text).map(\.number))
         row.text = text.replacing(Corrections.gapPattern) { m in
             off.contains(Int(m.1) ?? 1) ? String(m.2) : String(m.0)
         }
@@ -110,31 +112,37 @@ public enum Corrections {
                  tags: ["clipout"] + row.tags)
     }
 
-    /// The whole-sentence card for a gap note (its fields as stored in Anki):
-    /// your original, what to look out for, the sentence with blanks of one
-    /// length (no hints, nothing given away), and you type the whole sentence.
-    /// It shares the gap note's audio, deck and tags.
-    public static func sentenceNote(from gapNote: AnkiNote) -> AnkiNote {
-        let text = gapNote.fields["Text"] ?? ""
-        let back = gapNote.fields["Back Extra"] ?? ""
-        let withoutSpan = back.replacing(#/<span class="tip">|<\/span>/#, with: "")
-        let tipStart = withoutSpan.firstMatch(of: #/(?i)\b(tipp?|tip):/#)?.range.lowerBound
-        let tip = numberedOnLines(tipStart.map { String(withoutSpan[$0...]) } ?? "")
-        let original = String(withoutSpan[..<(tipStart ?? withoutSpan.endIndex)])
-            .replacing(#/^\s*Original:\s*/#, with: "")
-            .replacing(#/(\s|<br>)+$/#, with: "")
-        let sentence = gapNote.fields["Sentence"] ?? plain(text)
-        let points = checklist(gaps: gaps(in: text))
-        return AnkiNote(deckName: gapNote.deckName, modelName: CardModels.correctionSentence,
-                        fields: [
-                            "Sentence": sentence,
-                            "Original": original,
-                            "Checklist": points.isEmpty ? "" : "<ol>" + points.map { "<li>\($0)</li>" }.joined() + "</ol>",
-                            "Gaps": text.replacing(gapPattern) { _ in "_____" },
-                            "Tip": tip,
-                            "Audio": gapNote.fields["Audio"] ?? "",
-                        ],
-                        tags: gapNote.tags)
+    /// The error categories a correction is tagged with (German and English prompt).
+    public static let categories: Set<String> = [
+        "Wortstellung", "Kasus", "Modalverb", "Passiv", "Reflexiv", "FalscherFreund", "Wortschatz",
+        "Ausdruck", "TrennbaresVerb", "Rechtschreibung", "Verbform",
+        "WordOrder", "Case", "ModalVerb", "Passive", "Reflexive", "FalseFriend", "Vocabulary",
+        "Expression", "SeparableVerb", "Spelling", "VerbForm",
+    ]
+
+    /// Where a new correction card goes when the deck is sorted into
+    /// sub-decks "NN Category" (numbered by size, 01 the biggest): the
+    /// sub-deck of the note's rarest category, the one with the highest
+    /// number. A category without a sub-deck yet gets the next number.
+    /// No category from the list (the AI used another): the sub-deck
+    /// `other` ("NN Andere"). No sub-decks at all: the deck itself.
+    public static func subDeck(tags: [String], parent: String, decks: [String],
+                               other: String = "Andere") -> (deck: String, isNew: Bool) {
+        var numbered: [String: Int] = [:]
+        for deck in decks where deck.hasPrefix(parent + "::") {
+            let rest = deck.dropFirst(parent.count + 2)
+            guard let match = rest.wholeMatch(of: #/(\d+) ([^:]+)/#), let number = Int(match.1) else { continue }
+            numbered[String(match.2)] = number
+        }
+        guard !numbered.isEmpty else { return (parent, false) }
+        let mine = tags.filter(categories.contains)
+        if let rarest = mine.compactMap({ tag in numbered[tag].map { (tag, $0) } }).max(by: { $0.1 < $1.1 }) {
+            return ("\(parent)::\(String(format: "%02d", rarest.1)) \(rarest.0)", false)
+        }
+        let name = mine.first ?? other
+        if let number = numbered[name] { return ("\(parent)::\(String(format: "%02d", number)) \(name)", false) }
+        let next = (numbered.values.max() ?? 0) + 1
+        return ("\(parent)::\(String(format: "%02d", next)) \(name)", true)
     }
 
     /// Your original word by word, each marked when the correction changed
@@ -161,6 +169,23 @@ public enum Corrections {
         return out
     }
 
+    /// The tags without the categories of these gaps. The categories come one
+    /// per gap, in the order of the gaps; when their count doesn't match the
+    /// gaps, which belongs to which is unknown and all stay. The date and
+    /// "clipout" always stay; a category another gap still has stays too.
+    static func droppingTags(_ off: Set<Int>, from tags: [String], gaps: [Int]) -> [String] {
+        var numbers: [Int] = []
+        for n in gaps where !numbers.contains(n) { numbers.append(n) }
+        let kept = tags.filter { $0 == "clipout" || $0.wholeMatch(of: #/\d{4}-\d{2}-\d{2}/#) != nil }
+        let categories = tags.filter { !kept.contains($0) }
+        guard categories.count == numbers.count else { return tags }
+        var result: [String] = []
+        for (n, category) in zip(numbers, categories) where !off.contains(n) && !result.contains(category) {
+            result.append(category)
+        }
+        return result + kept
+    }
+
     /// Removes the numbered tips of these gaps; without any left, the whole
     /// "<br>Tipp: …". Unnumbered tips belong to the sentence and stay.
     static func droppingTips(_ off: Set<Int>, from back: String) -> String {
@@ -171,19 +196,6 @@ public enum Corrections {
             .map { "(\($0.1)) \($0.2)" }
         let head = String(back[..<label.range.lowerBound])
         return kept.isEmpty ? head : head + label.output.0 + kept.joined(separator: " ")
-    }
-
-    /// "Tipp: (1) … (3) …" → each numbered tip on its own line, for the
-    /// sentence card, which shows all of them. Unnumbered tips stay as they are.
-    public static func numberedOnLines(_ tip: String) -> String {
-        guard tip.firstMatch(of: #/(?i)^\s*(tipp?|tip):\s*\(\d+\)/#) != nil else { return tip }
-        return tip.replacing(#/\s*(\(\d+\))\s*/#) { "<br>\($0.1) " }
-    }
-
-    /// What to look out for when correcting the whole sentence: the hint of
-    /// each gap, word for word as on the gap cards, in the order of the blanks.
-    public static func checklist(gaps: [Gap]) -> [String] {
-        gaps.map { $0.hint?.trimmingCharacters(in: .whitespaces) ?? "" }.filter { !$0.isEmpty }
     }
 
     /// "Original: …<br>Tipp: …" → the tip in a span the card shows in red.

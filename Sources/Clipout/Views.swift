@@ -279,7 +279,6 @@ struct SettingsView: View {
     @AppStorage(Prefs.dictionaryKey) private var dictionary = true
     @AppStorage(Prefs.voiceKey) private var voice = ""
     @AppStorage(Prefs.audioFormatKey) private var audioFormat = "mp3"
-    @AppStorage(Prefs.correctionModeKey) private var correctionMode = "gaps"
     @AppStorage(Prefs.correctionDeckKey) private var correctionDeck = ""
     @AppStorage(Prefs.showIconKey) private var showIcon = true
     @AppStorage(Prefs.copyFallbackKey) private var copyFallback = true
@@ -443,13 +442,7 @@ extension SettingsView {
     private var correction: some View {
         Section("Anki") {
             TextField(L("Deck"), text: $correctionDeck, prompt: Text(Prefs.defaultCorrectionDeck))
-            Picker(L("Korrekturkarten"), selection: $correctionMode) {
-                Text(L("Lücken – eine Karte pro Fehler")).tag("gaps")
-                Text(L("Ganzer Satz – eine Karte pro Satz")).tag("sentence")
-            }
-            .onChange(of: correctionMode) { Task { await controller.anki.applyCorrectionMode() } }
-            Text(L("Gilt für alle Korrekturkarten, auch die schon in Anki. Die andere Art wird ausgesetzt, der Lernstand bleibt erhalten."))
-                .font(.caption).foregroundStyle(.secondary)
+            LabeledContent(L("Korrekturkarten"), value: L("Lücken – eine Karte pro Fehler"))
         }
     }
 

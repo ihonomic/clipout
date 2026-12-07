@@ -53,7 +53,7 @@ public enum LiveCheck {
         - satz: der Satz, wie ein Muttersprachler ihn sagen würde.
         - text: genau derselbe korrigierte Satz, aber \(which) zum Satz des Lerners (Fehler oder Stellen, die ein Muttersprachler anders sagt) als Lücke {{c1::korrekte Form::Bedeutung auf \(mine) · Grammatikregel}}. Höchstens \(gaps) Lücke\(gaps == 1 ? "" : "n") (\(numbers)), höchstens 3 Wörter pro Lücke. Keine Lücke für Artikel, Adjektivendungen, Deklination, Groß- und Kleinschreibung, Tippfehler oder Umlaute: die korrigierst du nur im Satz. Bei Wortstellungsfehlern nennt der Hinweis die Wörter der Lücke in der Grundform, alphabetisch. Der Hinweis nach :: verrät die Antwort nicht.
         - tipp: nur für Lücken, deren Hinweis nicht reicht: "(1) … (2) …", eine einfache, klare Begründung in ganzen Sätzen auf \(learn), auch warum ein Muttersprachler es so sagt. Sonst "".
-        - tags: Fehlerarten aus dieser Liste: \(categories.joined(separator: " "))\(spoken ? spokenNote : "")
+        - tags: je Lücke eine Fehlerart, in der Reihenfolge der Lücken (c1, c2, …), auch wenn sich eine wiederholt, aus dieser Liste: \(categories.joined(separator: " "))\(spoken ? spokenNote : "")
         """
     }
 
