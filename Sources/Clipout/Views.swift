@@ -405,7 +405,7 @@ extension SettingsView {
             Toggle("🎧 " + L("Neue Karten als Hörkarten"), isOn: $listening)
         }
         Section(L("Wörterbuch")) {
-            Toggle(L("Erklärungen aus dem Wiktionary (online, sendet nur das Wort)"), isOn: $dictionary)
+            Toggle(L("Erklärungen von der KI und aus dem Wiktionary (online: die KI bekommt Wort und Satz, Wiktionary nur das Wort)"), isOn: $dictionary)
             Text(L("Bei 1–3 Wörtern automatisch nachschlagen."))
                 .font(.caption).foregroundStyle(.secondary)
         }

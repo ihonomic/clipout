@@ -25,6 +25,9 @@ final class ComposerModel: ObservableObject {
     @Published var result: String?
     @Published private(set) var tokens: [Token]
     let imageURL: URL?
+    /// Runs once the card is handed to Anki (sent, already there or queued):
+    /// a card made from the history then leaves the history.
+    var onSent: (() -> Void)?
 
     init(text: String, source: (url: String, title: String), imageURL: URL? = nil) {
         let clean = Sentence.clean(text)
@@ -91,8 +94,18 @@ final class ComposerModel: ObservableObject {
         guard !lookingUp.contains(word), !explanations.contains(where: { $0.word == word }) else { return }
         lookingUp.insert(word)
         defer { lookingUp.remove(word) }
+        // Both at once: Wiktionary shows right away, the AI's line (which
+        // knows the sentence) joins it a few seconds later.
+        let context = sentence
+        async let phrase = try? WritingAI.explain(word: word, in: context)
         if let found = await controller.dictionary.explain(word) {
-            explanations.append(found)
+            withAnimation(Motion.smooth) { explanations.append(found) }
+        }
+        let line = await phrase ?? nil
+        if let i = explanations.firstIndex(where: { $0.word == word }) {
+            withAnimation(Motion.smooth) { explanations[i].phrase = line }
+        } else if let line {
+            withAnimation(Motion.smooth) { explanations.append(WordExplanation(word: word, definitions: [], phrase: line)) }
         } else {
             result = L("Nichts gefunden: %@", word)
         }
@@ -150,8 +163,13 @@ struct ComposerView: View {
                                     HStack(alignment: .top) {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(e.lemma.map { "\(e.word) (\($0))" } ?? e.word).bold()
-                                            Text(e.definitions.joined(separator: "; "))
-                                                .foregroundStyle(.secondary)
+                                            if let phrase = e.phrase { Text(phrase) }
+                                            if !e.definitions.isEmpty {
+                                                Text((e.phrase == nil ? "" : "Wiktionary: ")
+                                                     + e.definitions.joined(separator: "; "))
+                                                    .font(.system(size: e.phrase == nil ? 13 : 11))
+                                                    .foregroundStyle(.secondary)
+                                            }
                                         }
                                         .font(.system(size: 13))
                                         Spacer()
@@ -223,7 +241,7 @@ struct ComposerView: View {
                 }
             }
             Text(model.tapMode == .cloze ? L("Lückentext: Wörter antippen, die verdeckt werden sollen")
-                                         : L("Erklärung: Wörter antippen, um sie nachzuschlagen (Wiktionary)"))
+                                         : L("Erklärung: Wörter antippen, um sie nachzuschlagen (KI und Wiktionary)"))
                 .font(.caption).foregroundStyle(.secondary)
                 .contentTransition(.opacity)
             FlowLayout(spacing: 6) {
@@ -266,6 +284,8 @@ struct ComposerView: View {
                         model.busy = nil
                         model.result = outcome.message
                     }
+                    model.onSent?()
+                    model.onSent = nil
                     if case .sent = outcome {
                         try? await Task.sleep(for: .milliseconds(700))
                         close()

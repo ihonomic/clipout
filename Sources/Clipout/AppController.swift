@@ -136,8 +136,9 @@ final class AppController: ObservableObject {
 
     /// `temporaryImage`: a decrypted copy that is deleted when the window closes.
     func openComposer(text: String, source: (url: String, title: String), imageURL: URL? = nil,
-                      temporaryImage: Bool = false) {
+                      temporaryImage: Bool = false, onSent: (() -> Void)? = nil) {
         let model = ComposerModel(text: text, source: source, imageURL: imageURL)
+        model.onSent = onSent
         var window: NSWindow?
         let view = ComposerView(model: model, controller: self) { window?.close() }
         window = makeComposerPanel(title: L("Neue Karte"), size: NSSize(width: 540, height: 600), content: view)
@@ -165,10 +166,12 @@ final class AppController: ObservableObject {
 
     func openComposer(for item: ClipItem) {
         let source = (url: "", title: item.appName ?? "")
+        // Once the card is in Anki (or its queue), the clip has done its job.
+        let done: () -> Void = { [weak self] in withAnimation(Motion.smooth) { self?.clips.remove(item) } }
         if let text = item.text {
-            openComposer(text: text, source: source)
+            openComposer(text: text, source: source, onSent: done)
         } else if let url = clips.temporaryImageFile(item) {
-            openComposer(text: "", source: source, imageURL: url, temporaryImage: true)
+            openComposer(text: "", source: source, imageURL: url, temporaryImage: true, onSent: done)
         }
     }
 

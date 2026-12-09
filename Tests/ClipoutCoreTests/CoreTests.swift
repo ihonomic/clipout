@@ -659,3 +659,19 @@ func languageTextIsNotASecret(_ text: String) {
     let unclear = CorrectionRow(text: "{{c1::a}} {{c2::b}}", backExtra: "", sentence: "a b", tags: ["Kasus", "2026-12-07"])
     #expect(unclear.withoutGaps([1]).tags == ["Kasus", "2026-12-07"])
 }
+
+@Test func wiktionaryStylesDoNotEndUpInTheExplanation() {
+    let html = #"to come to terms (with) <style data-mw-deduplicate="x">.mw-parser-output .object-usage-tag{font-style:italic}</style><span class="object-usage-tag">[with <i>mit</i> (+ dative)]</span>"#
+    #expect(Wiktionary.plainText(html) == "to come to terms (with) [with mit (+ dative)]")
+}
+
+@Test func theAIsExplanationComesFirstAndWiktionarySmallBelow() {
+    #expect(WordInContext.parse("**„sich mit etwas abfinden = to accept something you don't really like“**\n") ==
+            "sich mit etwas abfinden = to accept something you don't really like")
+    #expect(WordInContext.parse("- die Niederlage = defeat") == "die Niederlage = defeat")
+    #expect(WordInContext.parse("  \n") == nil)
+    let e = WordExplanation(word: "abfinden", definitions: ["to satisfy", "to come to terms (with)"],
+                            phrase: "sich mit etwas abfinden = to accept something")
+    #expect(e.html == "<b>abfinden</b>: sich mit etwas abfinden = to accept something<br><small>Wiktionary: to satisfy; to come to terms (with)</small>")
+    #expect(WordExplanation(word: "Haus", definitions: ["house"]).html == "<b>Haus</b>: house")
+}

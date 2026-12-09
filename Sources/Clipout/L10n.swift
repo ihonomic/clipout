@@ -50,7 +50,7 @@ enum L10n {
         "Lückentext": "Cloze",
         "Erklärung": "Meaning",
         "Lückentext: Wörter antippen, die verdeckt werden sollen": "Cloze: tap the words to hide",
-        "Erklärung: Wörter antippen, um sie nachzuschlagen (Wiktionary)": "Meaning: tap words to look them up (Wiktionary)",
+        "Erklärung: Wörter antippen, um sie nachzuschlagen (KI und Wiktionary)": "Meaning: tap words to look them up (AI and Wiktionary)",
         "Erklärungen (Rückseite)": "Meanings (back)",
         "Nichts gefunden: %@": "Nothing found: %@",
         "Wird nachgeschlagen…": "Looking up…",
@@ -386,7 +386,7 @@ enum L10n {
         "Bessere Stimmen: Bedienungshilfen → Gesprochene Inhalte → Systemstimme → Stimmen verwalten. Oder in den Systemeinstellungen nach „Stimme“ suchen.":
             "Better voices: Accessibility → Spoken Content → System voice → Manage voices. Or search System Settings for “voice”.",
         "Wörterbuch": "Dictionary",
-        "Erklärungen aus dem Wiktionary (online, sendet nur das Wort)": "Meanings from Wiktionary (online, sends only the word)",
+        "Erklärungen von der KI und aus dem Wiktionary (online: die KI bekommt Wort und Satz, Wiktionary nur das Wort)": "Meanings from the AI and Wiktionary (online: the AI gets the word and the sentence, Wiktionary only the word)",
         "Bei 1–3 Wörtern automatisch nachschlagen.": "Looked up automatically for 1–3 words.",
         "Markieren überall": "Select anywhere",
         "Symbol neben markiertem Text zeigen": "Show button next to selected text",

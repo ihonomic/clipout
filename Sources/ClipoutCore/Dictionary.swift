@@ -6,18 +6,63 @@ public struct WordExplanation: Codable, Equatable, Sendable {
     public var word: String
     /// The dictionary form, when it differs ("Abstimmungen" → "Abstimmung").
     public var lemma: String?
+    /// Wiktionary's meanings of the bare word.
     public var definitions: [String]
+    /// The AI's explanation in the sentence's sense, with the parts that
+    /// belong to it: "sich mit etwas abfinden = to accept something you don't
+    /// really like".
+    public var phrase: String?
 
-    public init(word: String, lemma: String? = nil, definitions: [String]) {
+    public init(word: String, lemma: String? = nil, definitions: [String], phrase: String? = nil) {
         self.word = word
         self.lemma = lemma
         self.definitions = definitions
+        self.phrase = phrase
     }
 
-    /// "Abstimmungen (Abstimmung): vote; co-ordination", as card HTML.
+    /// "<b>abfinden</b>: sich mit etwas abfinden = …" with Wiktionary's
+    /// meanings small below; without the AI's line, "<b>Abstimmungen
+    /// (Abstimmung)</b>: vote; co-ordination", as card HTML.
     public var html: String {
         let head = lemma.map { "\(HTML.escape(word)) (\(HTML.escape($0)))" } ?? HTML.escape(word)
-        return "<b>\(head)</b>: " + definitions.map(HTML.escape).joined(separator: "; ")
+        let dictionary = definitions.map(HTML.escape).joined(separator: "; ")
+        guard let phrase else { return "<b>\(head)</b>: " + dictionary }
+        return "<b>\(head)</b>: " + HTML.escape(phrase)
+            + (dictionary.isEmpty ? "" : "<br><small>Wiktionary: \(dictionary)</small>")
+    }
+}
+
+/// Asks the AI what a word means in its sentence, as one line a learner
+/// remembers: "sich mit etwas abfinden = to accept something you don't really like".
+public enum WordInContext {
+    public static func systemPrompt(learn: String, mine: String) -> String {
+        """
+        Du erklärst jemandem, der \(learn) lernt, ein Wort aus einem Satz.
+        Antworte mit genau einer Zeile in dieser Form, sonst nichts:
+        <Ausdruck> = <Bedeutung>
+        - <Ausdruck>: die Grundform, so wie das Wort in diesem Satz gebraucht wird, mit allem, was fest dazugehört: \
+        reflexives Pronomen, Präposition mit „etwas“ oder „jemandem“, abgetrennte Vorsilbe; bei Nomen mit Artikel. \
+        Beispiele: „sich mit etwas abfinden“, „auf jemanden warten“, „die Niederlage“.
+        - <Bedeutung>: kurz und einfach auf \(mine), so wie man es einem Freund erklärt, passend zur Bedeutung im Satz. \
+        Keine Liste von Wörterbuchbedeutungen, keine Anführungszeichen.
+        Beispiel: sich mit etwas abfinden = to accept something you don't really like
+        """
+    }
+
+    public static func userPrompt(word: String, sentence: String) -> String {
+        "Satz: \(sentence)\nWort: \(word)"
+    }
+
+    /// The first line of the reply, without quotes, bullets or markdown; nil when empty.
+    public static func parse(_ reply: String) -> String? {
+        let line = reply.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty && !$0.hasPrefix("```") }
+        guard var line else { return nil }
+        line = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: #"^([-*•]\s*)"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"„“”'« »").union(.whitespaces))
+        return line.isEmpty ? nil : line
     }
 }
 
@@ -78,7 +123,11 @@ public enum Wiktionary {
     }
 
     static func plainText(_ html: String) -> String {
-        let noTags = html.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        // Wiktionary puts <style> blocks (TemplateStyles) inside some
+        // definitions; without this their CSS ended up in the explanation.
+        let noStyles = html.replacingOccurrences(of: "(?is)<(style|script)\\b[^>]*>.*?</\\1\\s*>", with: "",
+                                                 options: .regularExpression)
+        let noTags = noStyles.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
         return decodeEntities(noTags)
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }

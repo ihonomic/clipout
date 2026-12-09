@@ -55,6 +55,18 @@ enum WritingAI {
         return Conversation.clean(reply)
     }
 
+    /// What a word means in its sentence, as one line ("sich mit etwas
+    /// abfinden = to accept something you don't really like"); nil if unreadable.
+    static func explain(word: String, in sentence: String) async throws -> String? {
+        let system = WordInContext.systemPrompt(learn: L10n.languageName(Prefs.sourceLang),
+                                                mine: L10n.languageName(Prefs.targetLang))
+        let user = WordInContext.userPrompt(word: word, sentence: sentence)
+        let reply = Prefs.writingEngine == "ollama"
+            ? try await ollama(system: system, user: user, model: Prefs.writingOllamaModel, json: false)
+            : try await claude(system: system, user: user).text
+        return WordInContext.parse(reply)
+    }
+
     /// A speaking task and its time in seconds.
     /// `avoid`: the latest tasks, so the next one is about something else.
     static func speakingTask(area: String?, avoid: [String]) async throws -> (task: String, seconds: Int) {
