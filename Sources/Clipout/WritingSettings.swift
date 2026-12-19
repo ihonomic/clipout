@@ -27,6 +27,7 @@ struct WritingSettingsSections: View {
     @AppStorage(Prefs.speakingSecondsKey) private var speakingSeconds = 0
     @AppStorage(Prefs.speakingAcceptAfterKey) private var acceptAfter = 5
     @AppStorage(Prefs.speakingAutoContinueKey) private var autoContinue = false
+    @AppStorage(Prefs.speakingRecognizerKey) private var recognizer = "apple"
 
     var body: some View {
         if part == .writing { writing } else { speaking }
@@ -120,6 +121,15 @@ struct WritingSettingsSections: View {
                 Text(L("nach 10 Versuchen")).tag(10)
                 Text(L("nie")).tag(0)
             }
+            Picker(L("Spracherkennung"), selection: $recognizer) {
+                Text(L("Apple (eingebaut)")).tag("apple")
+                Text("Cohere Transcribe 2").tag("cohere2")
+                Text("Cohere Transcribe 2 Nano").tag("cohereNano")
+            }
+            if let cohere = CohereSpeech.chosen(recognizer) {
+                CohereStatus(cohere: cohere)
+                note(L("Cohere erkennt genauer als Apple und läuft wie Apple offline. Cohere 2 ist am genauesten, Nano ist kleiner und etwas ungenauer. Für Sprachen ohne Cohere (z. B. Russisch) nimmt Clipout weiter Apple."))
+            }
             Toggle(L("Gespräch automatisch weiterführen"), isOn: $autoContinue)
             note(L("Sind alle Sätze deiner Antwort geprüft und geübt, reagiert die Person nach 2 Sekunden von selbst – ohne „Gespräch geht weiter“."))
             note(L("Bei „Neue Aufgabe“ wählst du die Szene: zufällig, aus der Liste oder eine eigene. Die Aufgabe wird vorgelesen."))
@@ -149,5 +159,38 @@ struct WritingSettingsSections: View {
         Text(text)
             .font(.caption)
             .foregroundStyle(.secondary)
+    }
+}
+
+/// Download state of a Cohere model, with the button to fetch or delete it.
+private struct CohereStatus: View {
+    @ObservedObject var cohere: CohereSpeech
+
+    var body: some View {
+        switch cohere.state {
+        case .missing:
+            HStack {
+                Text(L("Modell noch nicht geladen (%@)", cohere.size))
+                Spacer()
+                Button(L("Laden")) { cohere.startDownload() }
+            }
+        case .downloading(let fraction):
+            ProgressView(value: fraction) {
+                Text(L("Lädt … %d %%", Int(fraction * 100)))
+            }
+        case .ready:
+            HStack {
+                Label(L("Modell geladen"), systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+                Spacer()
+                Button(L("Löschen"), role: .destructive) { cohere.remove() }
+            }
+        case .failed(let message):
+            HStack {
+                Text(L("Download fehlgeschlagen: %@", message)).foregroundStyle(.red)
+                Spacer()
+                Button(L("Erneut versuchen")) { cohere.startDownload() }
+            }
+        }
     }
 }

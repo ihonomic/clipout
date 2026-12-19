@@ -66,6 +66,31 @@ public enum WordInContext {
     }
 }
 
+/// Translating the card's sentence with an AI (Claude): Apple's on-device
+/// translation often misses the sense ("die geschwollen daherreden" → "who are swollen").
+public enum SentenceTranslation {
+    public static func systemPrompt(from learn: String, to mine: String) -> String {
+        """
+        Du übersetzt einen Satz von \(learn) nach \(mine) für eine Lernkarte.
+        - Übersetze sinngemäß und natürlich, so wie ein Muttersprachler es sagen würde, nicht Wort für Wort. \
+        Redewendungen und Umgangssprache gibst du mit der passenden Wendung wieder.
+        - Ist der Satz unvollständig (ein Ausschnitt), übersetze ihn genauso unvollständig.
+        - Antworte nur mit der Übersetzung: keine Erklärung, keine Anführungszeichen, keine Alternativen.
+        """
+    }
+
+    /// The reply as one line, without code fences, markdown or surrounding quotes; nil when empty.
+    public static func parse(_ reply: String) -> String? {
+        let text = reply.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("```") }
+            .joined(separator: " ")
+            .replacingOccurrences(of: "**", with: "")
+            .trimmingCharacters(in: CharacterSet(charactersIn: "\"„“”«»").union(.whitespaces))
+        return text.isEmpty ? nil : text
+    }
+}
+
 /// Reads the English Wiktionary REST API
 /// (en.wiktionary.org/api/rest_v1/page/definition/<word>).
 public enum Wiktionary {

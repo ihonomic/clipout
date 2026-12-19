@@ -20,7 +20,16 @@ final class Translator: ObservableObject {
                                                      to: Locale.Language(identifier: Prefs.targetLang))
     }
 
+    /// Claude first (if chosen in Settings); Apple when Claude can't be reached.
     func translate(_ text: String) async -> String? {
+        if Prefs.translationEngine == "claude", WritingAI.claudePath != nil,
+           let text = try? await WritingAI.translate(text) {
+            return text
+        }
+        return await translateOnDevice(text)
+    }
+
+    private func translateOnDevice(_ text: String) async -> String? {
         if status == nil { await refresh() }
         guard isReady else { return nil }
         let wanted = Prefs.sourceLang + ">" + Prefs.targetLang
@@ -81,6 +90,8 @@ final class SpeechMaker: NSObject, AVSpeechSynthesizerDelegate {
     }
 
     func makeAudio(_ text: String, language: String, to url: URL) async -> Bool {
+        let text = Sentence.spoken(text)
+        guard !text.isEmpty else { return false }
         if let piper = PiperCatalog.selected(for: language) {
             guard let buffer = await PiperSpeaker.shared.speak(text, with: piper) else { return false }
             return Self.write([buffer], to: url)
@@ -178,25 +189,26 @@ enum TextRecognizer {
     }
 }
 
-/// Where the text came from: the page URL in browsers, else the window title.
+/// Where the text came from: the page title in browsers, else the window
+/// title. The page's URL is never read or saved: it can give away more than
+/// the card needs (accounts, searches, private pages).
 @MainActor
 enum SourceDetector {
     private static let scripts: [String: String] = [
-        "com.google.Chrome": "tell application id \"com.google.Chrome\" to return (URL of active tab of front window) & linefeed & (title of active tab of front window)",
-        "com.brave.Browser": "tell application id \"com.brave.Browser\" to return (URL of active tab of front window) & linefeed & (title of active tab of front window)",
-        "com.microsoft.edgemac": "tell application id \"com.microsoft.edgemac\" to return (URL of active tab of front window) & linefeed & (title of active tab of front window)",
-        "company.thebrowser.Browser": "tell application id \"company.thebrowser.Browser\" to return (URL of active tab of front window) & linefeed & (title of active tab of front window)",
-        "com.apple.Safari": "tell application id \"com.apple.Safari\" to return (URL of front document) & linefeed & (name of front document)",
+        "com.google.Chrome": "tell application id \"com.google.Chrome\" to return title of active tab of front window",
+        "com.brave.Browser": "tell application id \"com.brave.Browser\" to return title of active tab of front window",
+        "com.microsoft.edgemac": "tell application id \"com.microsoft.edgemac\" to return title of active tab of front window",
+        "company.thebrowser.Browser": "tell application id \"company.thebrowser.Browser\" to return title of active tab of front window",
+        "com.apple.Safari": "tell application id \"com.apple.Safari\" to return name of front document",
     ]
 
+    /// `url` stays empty (see above); it is kept so cards keep their shape.
     static func detect(_ app: NSRunningApplication?) -> (url: String, title: String) {
         if let id = app?.bundleIdentifier, let source = scripts[id] {
             var error: NSDictionary?
-            if let result = NSAppleScript(source: source)?.executeAndReturnError(&error).stringValue {
-                let parts = result.components(separatedBy: "\n")
-                if parts.count >= 2, parts[0].hasPrefix("http") {
-                    return (parts[0], parts[1...].joined(separator: " "))
-                }
+            if let title = NSAppleScript(source: source)?.executeAndReturnError(&error).stringValue?
+                .trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                return ("", title)
             }
         }
         let title = SelectionReader.frontWindowTitle(of: app) ?? ""

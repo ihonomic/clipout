@@ -675,3 +675,20 @@ func languageTextIsNotASecret(_ text: String) {
     #expect(e.html == "<b>abfinden</b>: sich mit etwas abfinden = to accept something<br><small>Wiktionary: to satisfy; to come to terms (with)</small>")
     #expect(WordExplanation(word: "Haus", definitions: ["house"]).html == "<b>Haus</b>: house")
 }
+
+@Test func theAudioSkipsEmojiAndSymbols() {
+    #expect(Sentence.spoken("Ja, ich mag Blau 👁️👁️ Ein paar Details fehlen noch, aber es wird.") ==
+            "Ja, ich mag Blau Ein paar Details fehlen noch, aber es wird.")
+    #expect(Sentence.spoken("Super 👍🏽 ✓ ★ ￼ danke ❤️") == "Super danke")
+    // Digits, punctuation, umlauts and currency stay.
+    #expect(Sentence.spoken("„Stopp!“ – 3 Äpfel für 5 € (oder #2).") == "„Stopp!“ – 3 Äpfel für 5 € (oder #2).")
+    #expect(Sentence.spoken("👀") == "")
+}
+
+@Test func theAITranslationComesBackAsOneCleanLine() {
+    #expect(SentenceTranslation.parse("„who talk so pompously, all of them“\n") == "who talk so pompously, all of them")
+    #expect(SentenceTranslation.parse("```\n**It hurt like hell.**\n```") == "It hurt like hell.")
+    #expect(SentenceTranslation.parse("First part.\nSecond part.") == "First part. Second part.")
+    #expect(SentenceTranslation.parse(" \n") == nil)
+    #expect(SentenceTranslation.systemPrompt(from: "Deutsch", to: "Englisch").contains("von Deutsch nach Englisch"))
+}

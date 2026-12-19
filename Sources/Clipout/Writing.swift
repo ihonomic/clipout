@@ -105,6 +105,8 @@ struct WritingDoc: Codable, Identifiable, Equatable {
         var error: String?
         /// Where the task takes place, as you chose it; nil: picked by chance.
         var area: String?
+        /// Speaking freely without a topic: no task from the AI, no follow-up.
+        var free = false
 
         struct Round: Codable, Equatable {
             /// What the AI asks you; empty while it is made up.
@@ -123,7 +125,7 @@ struct WritingDoc: Codable, Identifiable, Equatable {
         init() {}
 
         private enum CodingKeys: String, CodingKey {
-            case rounds, error, area
+            case rounds, error, area, free
             // Before there were rounds: the one round's fields.
             case task, seconds, audio, transcript, percent, level
         }
@@ -132,6 +134,7 @@ struct WritingDoc: Codable, Identifiable, Equatable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             error = try c.decodeIfPresent(String.self, forKey: .error)
             area = try c.decodeIfPresent(String.self, forKey: .area)
+            free = try c.decodeIfPresent(Bool.self, forKey: .free) ?? false
             if let rounds = try c.decodeIfPresent([Round].self, forKey: .rounds), !rounds.isEmpty {
                 self.rounds = rounds
             } else {
@@ -151,6 +154,7 @@ struct WritingDoc: Codable, Identifiable, Equatable {
             try c.encode(rounds, forKey: .rounds)
             try c.encodeIfPresent(error, forKey: .error)
             try c.encodeIfPresent(area, forKey: .area)
+            if free { try c.encode(free, forKey: .free) }
         }
     }
 
@@ -265,7 +269,9 @@ final class WritingModel: ObservableObject {
     /// Speaking: once every sentence of your answer is checked and practised,
     /// the conversation goes on by itself (if set), after a moment to look.
     private func continueIfDone(_ id: UUID) {
-        guard Prefs.speakingAutoContinue, !autoContinuing.contains(id), roundDone(id) else { return }
+        // Speaking freely, the next recording starts only when you ask for it.
+        guard Prefs.speakingAutoContinue, !autoContinuing.contains(id), roundDone(id),
+              docs.first(where: { $0.id == id })?.speaking?.free == false else { return }
         autoContinuing.insert(id)
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
@@ -351,7 +357,8 @@ final class WritingModel: ObservableObject {
 
     /// A new task from the AI. Tasks you never answered are dropped.
     /// `area`: a scene from the list or your own; nil: one by chance.
-    func newTask(area: String? = nil) {
+    /// `free`: no task at all, you speak about anything; recording starts at once.
+    func newTask(area: String? = nil, free: Bool = false) {
         guard recorder.recording == nil else { return }
         voice.stop()
         docs.removeAll { $0.speaking != nil && $0.speaking?.rounds.first?.audio == nil && speakingStep[$0.id] == nil }
@@ -359,9 +366,14 @@ final class WritingModel: ObservableObject {
         doc.lines = []
         doc.speaking = WritingDoc.Spoken()
         doc.speaking?.area = area
+        if free {
+            doc.speaking?.free = true
+            doc.speaking?.rounds = [.init(prompt: L("Frei sprechen – ohne Thema"),
+                                          seconds: Prefs.speakingSeconds > 0 ? Prefs.speakingSeconds : 300)]
+        }
         docs.insert(doc, at: 0)
         currentID = doc.id
-        prepareRound(doc.id)
+        if free { startRecording(doc.id) } else { prepareRound(doc.id) }
         save()
     }
 
@@ -378,12 +390,21 @@ final class WritingModel: ObservableObject {
     }
 
     /// The conversation goes on: the person reacts to your answer and asks on.
+    /// Speaking freely: no one asks, the next recording starts at once.
     func continueTalk(_ id: UUID) {
         guard recorder.recording == nil, speakingStep[id] == nil,
-              let d = docs.firstIndex(where: { $0.id == id }), docs[d].speaking?.last.transcript != nil else { return }
-        docs[d].speaking?.rounds.append(.init())
-        docs[d].lines.append(WritingLine(kind: .ai))
-        prepareRound(id)
+              let d = docs.firstIndex(where: { $0.id == id }), let spoken = docs[d].speaking,
+              spoken.last.transcript != nil else { return }
+        if spoken.free {
+            let prompt = L("Weiter sprechen")
+            docs[d].speaking?.rounds.append(.init(prompt: prompt, seconds: spoken.rounds[0].seconds))
+            docs[d].lines.append(WritingLine(kind: .ai, text: prompt))
+            startRecording(id)
+        } else {
+            docs[d].speaking?.rounds.append(.init())
+            docs[d].lines.append(WritingLine(kind: .ai))
+            prepareRound(id)
+        }
         save()
     }
 
@@ -401,7 +422,8 @@ final class WritingModel: ObservableObject {
         let task = spoken.task
         let before = spoken.rounds.dropLast().map { (asked: $0.prompt, answered: $0.transcript ?? "") }
         let area = spoken.area
-        let recent = Array(docs.compactMap { $0.speaking?.task }.filter { !$0.isEmpty }.prefix(10))
+        let recent = Array(docs.compactMap { $0.speaking?.free == false ? $0.speaking?.task : nil }
+            .filter { !$0.isEmpty }.prefix(10))
         speakingStep[id] = .task
         withSpoken(id) { $0.error = nil }
         voice.warmUp()
@@ -485,6 +507,8 @@ final class WritingModel: ObservableObject {
         guard let spoken = docs.first(where: { $0.id == id })?.speaking, let audio = spoken.last.audio else { return }
         let round = spoken.last
         let situation = spoken.rounds.count > 1 ? spoken.task : nil
+        // The rating AI must know there was no task to stick to.
+        let task = spoken.free ? Speaking.freeTask : round.prompt
         withSpoken(id) { $0.error = nil }
         Task { [weak self] in
             guard let self else { return }
@@ -506,7 +530,7 @@ final class WritingModel: ObservableObject {
                 }
                 if round.percent == nil {
                     speakingStep[id] = .rating
-                    let rating = try await WritingAI.rate(task: round.prompt, transcript: transcript, situation: situation)
+                    let rating = try await WritingAI.rate(task: task, transcript: transcript, situation: situation)
                     withLastRound(id) {
                         $0.percent = rating.percent
                         $0.level = rating.level
@@ -1037,9 +1061,9 @@ struct WritingView: View {
             }
         }
         .sheet(isPresented: $model.choosingTask) {
-            TaskDialog { area in
+            TaskDialog { area, free in
                 model.choosingTask = false
-                withAnimation(.snappy) { model.newTask(area: area) }
+                withAnimation(.snappy) { model.newTask(area: area, free: free) }
             } cancel: {
                 model.choosingTask = false
             }
@@ -1237,14 +1261,16 @@ struct WritingView: View {
                         Button {
                             model.continueTalk(doc.id)
                         } label: {
-                            Label(L("Gespräch geht weiter"), systemImage: "arrow.turn.down.right")
+                            Label(spoken.free ? L("Weiter sprechen") : L("Gespräch geht weiter"),
+                                  systemImage: spoken.free ? "mic.fill" : "arrow.turn.down.right")
                                 .padding(.horizontal, 10).padding(.vertical, 4)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.teal)
                         .controlSize(.large)
                         .disabled(model.speakingStep[doc.id] != nil || model.recorder.recording != nil)
-                        .help(L("Die Person reagiert auf deine Antwort und fragt nach."))
+                        .help(spoken.free ? L("Eine neue Aufnahme startet sofort, im selben Text.")
+                                          : L("Die Person reagiert auf deine Antwort und fragt nach."))
                     }
                     // Room below the last line: what you write stays in the
                     // middle of the window, not at its bottom edge.
@@ -1661,11 +1687,13 @@ private struct StoryBlock: View {
 /// Where a new speaking task takes place: by chance, a scene from the
 /// list, or one of your own.
 private struct TaskDialog: View {
-    let start: (String?) -> Void
+    /// The scene (nil: by chance), and whether to speak freely without a task.
+    let start: (String?, Bool) -> Void
     let cancel: () -> Void
     /// nil: by chance.
     @State private var chosen: String?
     @State private var own = ""
+    @State private var free = false
 
     private var ownScene: String { own.trimmingCharacters(in: .whitespaces) }
     private let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
@@ -1675,14 +1703,21 @@ private struct TaskDialog: View {
             Text(L("Neue Aufgabe")).font(.title3.weight(.semibold))
             Text(L("Wo soll die Situation spielen? Die KI erfindet dazu eine Aufgabe."))
                 .font(.callout).foregroundStyle(.secondary)
-            option(L("Zufällig – die KI wählt"), icon: "dice.fill", selected: chosen == nil && ownScene.isEmpty) {
+            option(L("Frei sprechen – ohne Thema"), icon: "waveform", selected: free) {
+                free = true
+                chosen = nil
+                own = ""
+            }
+            option(L("Zufällig – die KI wählt"), icon: "dice.fill", selected: !free && chosen == nil && ownScene.isEmpty) {
+                free = false
                 chosen = nil
                 own = ""
             }
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 6) {
                     ForEach(Speaking.areas, id: \.self) { area in
-                        option(area, icon: nil, selected: chosen == area && ownScene.isEmpty) {
+                        option(area, icon: nil, selected: !free && chosen == area && ownScene.isEmpty) {
+                            free = false
                             chosen = area
                             own = ""
                         }
@@ -1694,6 +1729,7 @@ private struct TaskDialog: View {
                 Text(L("Eigene Szene:")).foregroundStyle(.secondary)
                 TextField(L("z. B. Im Supermarkt an der Kasse"), text: $own)
                     .textFieldStyle(.roundedBorder)
+                    .onChange(of: own) { if !ownScene.isEmpty { free = false } }
                     .onSubmit(startChosen)
             }
             HStack {
@@ -1728,7 +1764,7 @@ private struct TaskDialog: View {
     }
 
     private func startChosen() {
-        start(ownScene.isEmpty ? chosen : ownScene)
+        start(free ? nil : (ownScene.isEmpty ? chosen : ownScene), free)
     }
 }
 

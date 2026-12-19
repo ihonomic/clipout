@@ -205,9 +205,8 @@ struct ComposerView: View {
                         }
                     }
 
-                    card(L("Quelle"), icon: "link", delay: 0.1) {
+                    card(L("Quelle"), icon: "text.quote", delay: 0.1) {
                         TextField(L("Titel"), text: $model.sourceTitle).textFieldStyle(.roundedBorder)
-                        TextField("URL", text: $model.sourceURL).textFieldStyle(.roundedBorder)
                         Toggle(L("Audio erzeugen (Systemstimme)"), isOn: $model.makeAudio)
                             .toggleStyle(.switch).controlSize(.small)
                     }

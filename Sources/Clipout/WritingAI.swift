@@ -67,6 +67,14 @@ enum WritingAI {
         return WordInContext.parse(reply)
     }
 
+    /// The card's sentence translated by Claude (not Ollama: the setting is
+    /// "Claude, else Apple"). Throws when Claude can't be reached.
+    static func translate(_ sentence: String) async throws -> String? {
+        let system = SentenceTranslation.systemPrompt(from: L10n.languageName(Prefs.sourceLang),
+                                                      to: L10n.languageName(Prefs.targetLang))
+        return SentenceTranslation.parse(try await claude(system: system, user: sentence).text)
+    }
+
     /// A speaking task and its time in seconds.
     /// `avoid`: the latest tasks, so the next one is about something else.
     static func speakingTask(area: String?, avoid: [String]) async throws -> (task: String, seconds: Int) {

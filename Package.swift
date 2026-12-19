@@ -1,4 +1,4 @@
-// swift-tools-version:6.0
+// swift-tools-version:6.2
 import PackageDescription
 
 let sherpaLibraries = [
@@ -12,6 +12,13 @@ let staticLibraries = (["lame/libmp3lame.a"] + sherpaLibraries)
 let package = Package(
     name: "Clipout",
     platforms: [.macOS("26.0")],
+    dependencies: [
+        // Cohere Transcribe 2 (Core ML) for the Speaking tab, chosen in the settings.
+        // traits: [] leaves out text-to-speech, speaker diarization and the
+        // prebuilt Rust text normalizer: Clipout only needs the recognizer.
+        // Tools 6.2 because older manifests ignore the traits.
+        .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.7", traits: []),
+    ],
     targets: [
         // Pure logic (cards, history, AnkiConnect messages): testable without AppKit.
         .target(name: "ClipoutCore"),
@@ -19,7 +26,9 @@ let package = Package(
         .target(name: "CSherpaOnnx"),
         // LAME (MP3) and sherpa-onnx are linked in statically: make-lame.sh and
         // make-sherpa.sh put them into .build.
-        .executableTarget(name: "Clipout", dependencies: ["ClipoutCore", "CSherpaOnnx"],
+        .executableTarget(name: "Clipout",
+                          dependencies: ["ClipoutCore", "CSherpaOnnx",
+                                         .product(name: "FluidAudio", package: "FluidAudio")],
                           linkerSettings: [.unsafeFlags(staticLibraries), .linkedLibrary("c++")]),
         .testTarget(name: "ClipoutCoreTests", dependencies: ["ClipoutCore"]),
     ],

@@ -127,6 +127,11 @@ final class SpeakingRecorder: NSObject, ObservableObject, AVAudioRecorderDelegat
 
     /// The recording as text. The language model is downloaded the first time.
     static func transcribe(_ url: URL, language: String) async throws -> String {
+        // Cohere (2 or Nano) when chosen in the settings; for a language it lacks, Apple's.
+        if let cohere = await CohereSpeech.chosen(Prefs.speakingRecognizer),
+           let cohereLanguage = CohereSpeech.language(language) {
+            return try await cohere.transcribe(url, language: cohereLanguage)
+        }
         // "de" alone gets Swiss German (ss for ß): the language's main region first.
         let main = Locale(identifier: Locale(identifier: language).language.maximalIdentifier)
         var found = await SpeechTranscriber.supportedLocale(equivalentTo: main)

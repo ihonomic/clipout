@@ -68,6 +68,7 @@ enum Prefs {
     static let audioFormatKey = "audioFormat"
     static let correctionDeckKey = "correctionDeck"
     static let writingEngineKey = "writingEngine"
+    static let translationEngineKey = "translationEngine"
     static let writingOllamaModelKey = "writingOllamaModel"
     static let mainTabKey = "mainTab"
     static let writingStrictnessKey = "writingStrictness"
@@ -88,6 +89,7 @@ enum Prefs {
     static let speakingSecondsKey = "speakingSeconds"
     static let speakingAcceptAfterKey = "speakingAcceptAfter"
     static let speakingAutoContinueKey = "speakingAutoContinue"
+    static let speakingRecognizerKey = "speakingRecognizer"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -105,6 +107,7 @@ enum Prefs {
             dictionaryKey: true,
             audioFormatKey: "mp3",
             writingEngineKey: "claude",
+            translationEngineKey: "claude",
             writingOllamaModelKey: "qwen3:14b",
             mainTabKey: "copy",
             writingStrictnessKey: "relaxed",
@@ -125,6 +128,7 @@ enum Prefs {
             speakingSecondsKey: 0,
             speakingAcceptAfterKey: 5,
             speakingAutoContinueKey: false,
+            speakingRecognizerKey: "apple",
         ])
     }
 
@@ -157,6 +161,8 @@ enum Prefs {
         return name.isEmpty ? defaultCorrectionDeck : name
     }
     /// The writing editor's AI: "claude" (Claude Code, your subscription) or "ollama".
+    /// Translation of the card's sentence: "claude" (Apple when Claude can't be reached) or "apple".
+    static var translationEngine: String { d.string(forKey: translationEngineKey) == "apple" ? "apple" : "claude" }
     static var writingEngine: String { d.string(forKey: writingEngineKey) == "ollama" ? "ollama" : "claude" }
     static var writingOllamaModel: String { d.string(forKey: writingOllamaModelKey) ?? "qwen3:14b" }
     // The writing editor's settings (the gear in its toolbar).
@@ -190,6 +196,8 @@ enum Prefs {
     static var speakingAcceptAfter: Int { d.integer(forKey: speakingAcceptAfterKey) }
     /// The conversation goes on by itself once every correction is practised.
     static var speakingAutoContinue: Bool { d.bool(forKey: speakingAutoContinueKey) }
+    /// Speech recognition of the Speaking tab: "apple" (built in), "cohere2" or "cohereNano".
+    static var speakingRecognizer: String { d.string(forKey: speakingRecognizerKey) ?? "apple" }
     static var talkAddress: Conversation.Address { Conversation.Address(rawValue: d.string(forKey: talkAddressKey) ?? "") ?? .scene }
     static var defaultCorrectionDeck: String { "\(L10n.languageName(sourceLang))::\(L("Korrekturen"))" }
 

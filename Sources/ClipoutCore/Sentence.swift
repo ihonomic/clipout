@@ -19,6 +19,21 @@ public enum Sentence {
         raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
     }
 
+    /// The sentence as the card's audio reads it: without emoji and other
+    /// symbols, which the voice would otherwise name ("👁️" → "Auge").
+    /// Letters, digits, punctuation and currency signs stay.
+    public static func spoken(_ text: String) -> String {
+        let kept = text.filter { ch in
+            !ch.unicodeScalars.contains { s in
+                let p = s.properties
+                return p.isEmojiPresentation || (p.isEmoji && s.value > 0x238C)
+                    || p.generalCategory == .otherSymbol || s.value == 0xFFFC
+            }
+        }
+        // "blau 👁️ Ein" would leave two spaces.
+        return clean(kept)
+    }
+
     /// Words keep inner hyphens and apostrophes ("Ost-West", "geht's").
     public static func tokens(_ sentence: String) -> [Token] {
         var out: [Token] = []

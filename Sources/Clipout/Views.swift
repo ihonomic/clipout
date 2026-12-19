@@ -225,6 +225,7 @@ struct LanguageSection: View {
     @AppStorage(L10n.key) private var appLanguage = L10n.language
     @AppStorage(Prefs.sourceLangKey) private var sourceLang = "de"
     @AppStorage(Prefs.targetLangKey) private var targetLang = "en"
+    @AppStorage(Prefs.translationEngineKey) private var translationEngine = "claude"
 
     var body: some View {
         Picker(L("App-Sprache"), selection: $appLanguage) {
@@ -235,6 +236,12 @@ struct LanguageSection: View {
         }
         Picker(compact ? L("Meine Sprache (Übersetzung)") : L("Übersetzen nach"), selection: $targetLang) {
             ForEach(Prefs.languages, id: \.code) { Text(L10n.languageName($0.code)).tag($0.code) }
+        }
+        if !compact {
+            Picker(L("Übersetzen mit"), selection: $translationEngine) {
+                Text(L("Claude (Apple, wenn Claude nicht erreichbar ist)")).tag("claude")
+                Text(L("Apple (offline)")).tag("apple")
+            }
         }
         HStack {
             Text(status).foregroundStyle(translator.isReady ? .green : .secondary)

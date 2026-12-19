@@ -50,6 +50,9 @@ public enum Speaking {
         return (task, min(max(seconds, 30), 600))
     }
 
+    /// What the rating is told when you spoke freely, without a task.
+    public static let freeTask = "Freies Sprechen ohne Thema: Der Lerner spricht über etwas, das er selbst wählt. Bewerte nur die Sprache, nicht das Thema."
+
     // MARK: Going on
 
     /// The person from the task reacts to your answer and asks on.
