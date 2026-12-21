@@ -692,3 +692,12 @@ func languageTextIsNotASecret(_ text: String) {
     #expect(SentenceTranslation.parse(" \n") == nil)
     #expect(SentenceTranslation.systemPrompt(from: "Deutsch", to: "Englisch").contains("von Deutsch nach Englisch"))
 }
+
+@Test func theWordCanBeExplainedInSimpleWordsOfTheLanguageYouLearn() {
+    let simple = WordInContext.systemPrompt(learn: "Deutsch", mine: "Englisch", simple: true)
+    #expect(simple.contains("in einfachem Deutsch"))
+    #expect(simple.contains("etwas verlegen = etwas irgendwohin legen"))
+    #expect(!simple.contains("auf Englisch"))
+    let mine = WordInContext.systemPrompt(learn: "Deutsch", mine: "Englisch")
+    #expect(mine.contains("auf Englisch") && !mine.contains("einfachem Deutsch"))
+}

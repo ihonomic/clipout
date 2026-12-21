@@ -69,6 +69,7 @@ enum Prefs {
     static let correctionDeckKey = "correctionDeck"
     static let writingEngineKey = "writingEngine"
     static let translationEngineKey = "translationEngine"
+    static let explainLanguageKey = "explainLanguage"
     static let writingOllamaModelKey = "writingOllamaModel"
     static let mainTabKey = "mainTab"
     static let writingStrictnessKey = "writingStrictness"
@@ -108,6 +109,7 @@ enum Prefs {
             audioFormatKey: "mp3",
             writingEngineKey: "claude",
             translationEngineKey: "claude",
+            explainLanguageKey: "learn",
             writingOllamaModelKey: "qwen3:14b",
             mainTabKey: "copy",
             writingStrictnessKey: "relaxed",
@@ -162,6 +164,9 @@ enum Prefs {
     }
     /// The writing editor's AI: "claude" (Claude Code, your subscription) or "ollama".
     /// Translation of the card's sentence: "claude" (Apple when Claude can't be reached) or "apple".
+    /// The AI's word explanation: in simple words of the language you learn
+    /// ("learn", the default) or in your own ("mine").
+    static var explainInLearn: Bool { d.string(forKey: explainLanguageKey) != "mine" }
     static var translationEngine: String { d.string(forKey: translationEngineKey) == "apple" ? "apple" : "claude" }
     static var writingEngine: String { d.string(forKey: writingEngineKey) == "ollama" ? "ollama" : "claude" }
     static var writingOllamaModel: String { d.string(forKey: writingOllamaModelKey) ?? "qwen3:14b" }

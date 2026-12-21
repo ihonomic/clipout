@@ -59,7 +59,8 @@ enum WritingAI {
     /// abfinden = to accept something you don't really like"); nil if unreadable.
     static func explain(word: String, in sentence: String) async throws -> String? {
         let system = WordInContext.systemPrompt(learn: L10n.languageName(Prefs.sourceLang),
-                                                mine: L10n.languageName(Prefs.targetLang))
+                                                mine: L10n.languageName(Prefs.targetLang),
+                                                simple: Prefs.explainInLearn)
         let user = WordInContext.userPrompt(word: word, sentence: sentence)
         let reply = Prefs.writingEngine == "ollama"
             ? try await ollama(system: system, user: user, model: Prefs.writingOllamaModel, json: false)

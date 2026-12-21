@@ -35,18 +35,31 @@ public struct WordExplanation: Codable, Equatable, Sendable {
 /// Asks the AI what a word means in its sentence, as one line a learner
 /// remembers: "sich mit etwas abfinden = to accept something you don't really like".
 public enum WordInContext {
-    public static func systemPrompt(learn: String, mine: String) -> String {
-        """
+    /// `simple`: the meaning in easy words of the language being learned
+    /// ("etwas verlegen = etwas irgendwohin legen und dann nicht mehr wissen,
+    /// wo es ist") instead of in your own.
+    public static func systemPrompt(learn: String, mine: String, simple: Bool = false) -> String {
+        let meaning = simple
+            ? """
+            - <Bedeutung>: in einfachem \(learn) mit leichten Alltagswörtern (Niveau A2–B1), so wie man es einem Freund \
+            erklärt, passend zur Bedeutung im Satz. Nicht in eine andere Sprache übersetzen, kein Synonym, das schwerer ist \
+            als das Wort selbst. Keine Liste von Wörterbuchbedeutungen, keine Anführungszeichen.
+            Beispiel: etwas verlegen = etwas irgendwohin legen und dann nicht mehr wissen, wo es ist
+            """
+            : """
+            - <Bedeutung>: kurz und einfach auf \(mine), so wie man es einem Freund erklärt, passend zur Bedeutung im Satz. \
+            Keine Liste von Wörterbuchbedeutungen, keine Anführungszeichen.
+            Beispiel: sich mit etwas abfinden = to accept something you don't really like
+            """
+        return """
         Du erklärst jemandem, der \(learn) lernt, ein Wort aus einem Satz.
         Antworte mit genau einer Zeile in dieser Form, sonst nichts:
         <Ausdruck> = <Bedeutung>
         - <Ausdruck>: die Grundform, so wie das Wort in diesem Satz gebraucht wird, mit allem, was fest dazugehört: \
         reflexives Pronomen, Präposition mit „etwas“ oder „jemandem“, abgetrennte Vorsilbe; bei Nomen mit Artikel. \
         Beispiele: „sich mit etwas abfinden“, „auf jemanden warten“, „die Niederlage“.
-        - <Bedeutung>: kurz und einfach auf \(mine), so wie man es einem Freund erklärt, passend zur Bedeutung im Satz. \
-        Keine Liste von Wörterbuchbedeutungen, keine Anführungszeichen.
-        Beispiel: sich mit etwas abfinden = to accept something you don't really like
-        """
+
+        """ + meaning
     }
 
     public static func userPrompt(word: String, sentence: String) -> String {

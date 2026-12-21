@@ -305,6 +305,8 @@ enum L10n {
         "Übersetzen mit": "Translate with",
         "Claude (Apple, wenn Claude nicht erreichbar ist)": "Claude (Apple when Claude can't be reached)",
         "Apple (offline)": "Apple (offline)",
+        "Wörter erklären auf": "Explain words in",
+        "%@, in einfachen Worten": "%@, in simple words",
         "Eigene Szene:": "Own scene:",
         "z. B. Im Supermarkt an der Kasse": "e.g. At the supermarket checkout",
         "Piper liest Satz für Satz vor. Das Audio entsteht nur im Arbeitsspeicher und wird nicht gespeichert.": "Piper reads sentence by sentence. The audio exists only in memory and is never saved.",

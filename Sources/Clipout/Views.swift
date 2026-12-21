@@ -226,6 +226,7 @@ struct LanguageSection: View {
     @AppStorage(Prefs.sourceLangKey) private var sourceLang = "de"
     @AppStorage(Prefs.targetLangKey) private var targetLang = "en"
     @AppStorage(Prefs.translationEngineKey) private var translationEngine = "claude"
+    @AppStorage(Prefs.explainLanguageKey) private var explainLanguage = "learn"
 
     var body: some View {
         Picker(L("App-Sprache"), selection: $appLanguage) {
@@ -241,6 +242,10 @@ struct LanguageSection: View {
             Picker(L("Übersetzen mit"), selection: $translationEngine) {
                 Text(L("Claude (Apple, wenn Claude nicht erreichbar ist)")).tag("claude")
                 Text(L("Apple (offline)")).tag("apple")
+            }
+            Picker(L("Wörter erklären auf"), selection: $explainLanguage) {
+                Text(L("%@, in einfachen Worten", L10n.languageName(sourceLang))).tag("learn")
+                Text(L10n.languageName(targetLang)).tag("mine")
             }
         }
         HStack {
