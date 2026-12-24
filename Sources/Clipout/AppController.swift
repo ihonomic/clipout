@@ -213,6 +213,8 @@ final class AppController: ObservableObject {
     /// The main window with both sides. While it is open Clipout is an
     /// ordinary app (Dock, ⌘Tab); without it, it lives in the menu bar only.
     func openMain() {
+        // the start page is what you see when the window opens (not while it is open)
+        if mainWindow?.isVisible != true { UserDefaults.standard.set("home", forKey: Prefs.mainTabKey) }
         if mainWindow == nil {
             let window = makeWindow(title: "Clipout", size: NSSize(width: 1000, height: 660),
                                     content: MainView(controller: self))

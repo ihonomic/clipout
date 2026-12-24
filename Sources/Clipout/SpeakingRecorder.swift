@@ -7,6 +7,12 @@ import SwiftUI
 /// Apple's speech recognition on this Mac (SpeechTranscriber, offline).
 @MainActor
 final class SpeakingRecorder: NSObject, ObservableObject, AVAudioRecorderDelegate, AVAudioPlayerDelegate {
+    /// How long a recording is, in seconds (0 if it can't be read).
+    nonisolated static func duration(of url: URL) -> Double {
+        guard let file = try? AVAudioFile(forReading: url), file.processingFormat.sampleRate > 0 else { return 0 }
+        return Double(file.length) / file.processingFormat.sampleRate
+    }
+
     /// What is being recorded: a round's file name, or a practice key.
     @Published private(set) var recording: String?
     @Published private(set) var started: Date?

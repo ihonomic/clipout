@@ -701,3 +701,45 @@ func languageTextIsNotASecret(_ text: String) {
     let mine = WordInContext.systemPrompt(learn: "Deutsch", mine: "Englisch")
     #expect(mine.contains("auf Englisch") && !mine.contains("einfachem Deutsch"))
 }
+
+@Test func theStreakCountsDaysYouSpokeOrWroteAndSurvivesUntilTonight() {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "Europe/Berlin")!
+    cal.firstWeekday = 2
+    func day(_ d: Int, _ h: Int = 10) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: d, hour: h))! }
+    // spoke on the 20th and 22nd, wrote on the 21st and 23rd (twice), nothing on the 24th yet
+    let s = Streak(spoken: [day(20), day(22)], written: [day(21), day(23), day(23, 18)], calendar: cal)
+    #expect(s.current(now: day(24, 9)) == 4)          // today still open: counts up to yesterday
+    #expect(s.current(now: day(25, 9)) == 0)          // a whole day missed: broken
+    #expect(s.longest == 4)
+    #expect(s.day(day(23)) == Streak.Day(spoken: 0, written: 2))
+    #expect(s.totalSpoken == 2 && s.totalWritten == 3)
+    #expect(s.daysThisWeek(now: day(24, 9)) == 3)     // Mon 21 – Wed 23
+    #expect(s.level(day(23)) == 4 && s.level(day(20)) == 2 && s.level(day(24)) == 0)
+    let grid = s.grid(weeks: 2, now: day(24, 9))
+    #expect(grid.count == 2 && grid[1][0] == cal.startOfDay(for: day(21)))
+    #expect(grid[1][3] == cal.startOfDay(for: day(24)) && grid[1][4] == nil)   // no future days
+}
+
+@Test func thePracticeLogKeepsItsDaysAndSurvivesSavingAndLoading() throws {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "Europe/Berlin")!
+    func day(_ d: Int, _ h: Int = 10) -> Date { cal.date(from: DateComponents(year: 2026, month: 12, day: d, hour: h))! }
+    // started from an existing history, then practised on
+    var log = PracticeLog(from: Streak(spoken: [day(22)], written: [day(23)], calendar: cal), calendar: cal)
+    log.addSpoken(day(24, 8), calendar: cal)
+    log.addWritten(day(24, 23), calendar: cal)
+    #expect(log.days["2026-12-24"] == Streak.Day(spoken: 1, written: 1))
+    let loaded = try JSONDecoder().decode(PracticeLog.self, from: JSONEncoder().encode(log))
+    let s = loaded.streak(calendar: cal)
+    #expect(s.current(now: day(24, 12)) == 3)
+    #expect(s.totalSpoken == 2 && s.totalWritten == 2)
+    // speaking time: kept per day, added once for old recordings, and an old log still loads
+    var timed = PracticeLog(days: [:])
+    timed.addSpoken(day(24, 8), seconds: 90, calendar: cal)
+    timed.addSeconds(30, on: day(24, 20), calendar: cal)
+    #expect(timed.streak(calendar: cal).day(day(24)).seconds == 120)
+    #expect(timed.streak(calendar: cal).day(day(24)).spoken == 1)
+    let old = try JSONDecoder().decode(PracticeLog.self, from: Data(#"{"days":{"2026-12-24":{"spoken":2,"written":1}}}"#.utf8))
+    #expect(!old.secondsCounted && old.days["2026-12-24"] == Streak.Day(spoken: 2, written: 1))
+}

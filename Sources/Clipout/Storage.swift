@@ -19,6 +19,9 @@ enum Paths {
     static let legacyQueue = root.appendingPathComponent("queue.json")
     /// Texts from the writing editor (encrypted like the history).
     static let writing = root.appendingPathComponent("writing.sealed")
+    /// Your practice days for the streak (encrypted); not tied to the texts,
+    /// so deleting one keeps its days.
+    static let practice = root.appendingPathComponent("practice.sealed")
     /// Recordings of your spoken answers.
     static let speaking = root.appendingPathComponent("speaking", isDirectory: true)
 
@@ -30,7 +33,7 @@ enum Paths {
             try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
         }
         let clipFiles = (try? fm.contentsOfDirectory(at: clips, includingPropertiesForKeys: nil)) ?? []
-        for file in [history, queue, writing] + clipFiles where fm.fileExists(atPath: file.path) {
+        for file in [history, queue, writing, practice] + clipFiles where fm.fileExists(atPath: file.path) {
             try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         }
     }
@@ -111,7 +114,7 @@ enum Prefs {
             translationEngineKey: "claude",
             explainLanguageKey: "learn",
             writingOllamaModelKey: "qwen3:14b",
-            mainTabKey: "copy",
+            mainTabKey: "home",
             writingStrictnessKey: "relaxed",
             writingPracticeStrictnessKey: "relaxed",
             writingLevelKey: "B2",

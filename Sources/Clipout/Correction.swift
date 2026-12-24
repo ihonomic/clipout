@@ -130,21 +130,22 @@ enum CorrectionPrompt {
     }
 }
 
-/// Main window: the three functions as tabs. Copy (what you copy or select),
+/// Main window: the start page (your streak), then the functions as tabs. Copy (what you copy or select),
 /// Text correction (an AI's corrections of your text) and Writing (the live
 /// editor that checks each line).
 struct MainView: View {
     @ObservedObject var controller: AppController
     @AppStorage(L10n.key) private var appLanguage = L10n.language
-    @AppStorage(Prefs.mainTabKey) private var tab = "copy"
+    @AppStorage(Prefs.mainTabKey) private var tab = "home"
     /// Only so the subtitle follows the setting.
     @AppStorage(Prefs.writingCheckOnKey) private var checkOn = "leave"
 
     enum Tab: String, CaseIterable {
-        case copy, correction, writing, speaking
+        case home, copy, correction, writing, speaking
 
         var title: String {
             switch self {
+            case .home: return L("Start")
             case .copy: return L("Kopieren")
             case .correction: return L("Textkorrektur")
             case .writing: return L("Schreiben")
@@ -153,6 +154,7 @@ struct MainView: View {
         }
         var icon: String {
             switch self {
+            case .home: return "flame.fill"
             case .copy: return "doc.on.doc"
             case .correction: return "text.badge.checkmark"
             case .writing: return "sparkles"
@@ -161,6 +163,7 @@ struct MainView: View {
         }
         var color: Color {
             switch self {
+            case .home: return .orange
             case .copy: return .blue
             case .correction: return .orange
             case .writing: return .purple
@@ -169,6 +172,7 @@ struct MainView: View {
         }
         var subtitle: String {
             switch self {
+            case .home: return L("Dein Streak: jeder Tag, an dem du sprichst oder schreibst.")
             case .copy: return L("Was du kopierst oder markierst, mit „+ Anki“ als Karte.")
             case .correction: return L("Jede Korrektur deines Textes wird eine Karte, bei der du die richtige Form eintippst.")
             case .writing:
@@ -180,7 +184,7 @@ struct MainView: View {
         }
     }
 
-    private var current: Tab { Tab(rawValue: tab) ?? .copy }
+    private var current: Tab { Tab(rawValue: tab) ?? .home }
     @Namespace private var tabSpace
 
     var body: some View {
@@ -188,6 +192,10 @@ struct MainView: View {
             header
             Group {
                 switch current {
+                case .home:
+                    HomeView(model: controller.writing) { next in
+                        withAnimation(Motion.gentle) { tab = next.rawValue }
+                    }
                 case .copy:
                     MenuView(controller: controller, embedded: true)
                 case .correction:

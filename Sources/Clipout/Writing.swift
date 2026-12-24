@@ -236,6 +236,23 @@ final class WritingModel: ObservableObject {
 
     func load() {
         docs = SealedFile.load([WritingDoc].self, from: Paths.writing) ?? []
+        if let log = SealedFile.load(PracticeLog.self, from: Paths.practice) {
+            practice = log
+        } else {
+            practice = PracticeLog(from: streakFromDocs)
+        }
+        // speaking time of the recordings that are still there, once
+        if !practice.secondsCounted {
+            for doc in docs {
+                for round in doc.speaking?.rounds ?? [] where !(round.transcript ?? "").isEmpty {
+                    guard let audio = round.audio else { continue }
+                    practice.addSeconds(SpeakingRecorder.duration(of: Paths.speaking.appendingPathComponent(audio)),
+                                        on: doc.created)
+                }
+            }
+            practice.secondsCounted = true
+            savePractice()
+        }
         // A check cut off by quitting starts again when you leave the line.
         if !docs.contains(where: { $0.speaking == nil }) { docs.insert(WritingDoc(), at: 0) }
         // Lines practised before the right sentence replaced them get it now.
@@ -521,6 +538,8 @@ final class WritingModel: ObservableObject {
                     let sentences = Speaking.sentences(transcript)
                     guard !sentences.isEmpty else { throw SpeakingRecorder.Failure.nothingHeard }
                     withLastRound(id) { $0.transcript = transcript }
+                    practice.addSpoken(seconds: SpeakingRecorder.duration(of: Paths.speaking.appendingPathComponent(audio)))
+                    savePractice()
                     if let d = docs.firstIndex(where: { $0.id == id }) {
                         let lines = sentences.map { WritingLine(text: $0) }
                         docs[d].lines += lines
@@ -683,6 +702,8 @@ final class WritingModel: ObservableObject {
               let index = doc.lines.firstIndex(where: { $0.id == id }) else { return }
         let text = doc.lines[index].text.trimmingCharacters(in: .whitespaces)
         let before = doc.lines[..<index].map(\.text)
+        // the sentences of a spoken answer count as speaking, not writing
+        let spokenLine = doc.speaking != nil
         tasks[id]?.cancel()
         hints[id] = nil
         checking.insert(id)
@@ -702,6 +723,7 @@ final class WritingModel: ObservableObject {
                 failure = error.localizedDescription
             }
             guard let self, !Task.isCancelled else { return }
+            var firstCheckNow = false
             withLine(id) { line in
                 line.checkedText = failure == nil ? text : nil
                 line.check = result ?? line.check
@@ -716,8 +738,13 @@ final class WritingModel: ObservableObject {
                 if line.firstCheck == nil, let result {
                     line.firstCheck = result
                     line.checkedAt = Date()
+                    firstCheckNow = true
                 }
                 line.sent = false
+            }
+            if firstCheckNow && !spokenLine {
+                practice.addWritten()
+                savePractice()
             }
             checking.remove(id)
             tasks[id] = nil
@@ -781,6 +808,33 @@ final class WritingModel: ObservableObject {
         tell(story.id)
         save()
         return answer.id
+    }
+
+    /// Your summary of the last text is checked and its corrections
+    /// practised (when practice is on): time for the next text.
+    func summaryDone(_ id: UUID) -> Bool {
+        guard let doc = docs.first(where: { $0.id == id }), doc.reading != nil,
+              let story = doc.lines.lastIndex(where: { $0.kind == .story }),
+              !replying.contains(doc.lines[story].id), !doc.lines[story].text.isEmpty else { return false }
+        let answer = doc.lines[(story + 1)...].filter {
+            $0.kind == .text && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let mustPractise = Prefs.writingPractice != "off"
+        return !answer.isEmpty && answer.allSatisfy { line in
+            guard !checking.contains(line.id) else { return false }
+            switch line.check {
+            case nil: return false
+            case .correct?: return true
+            case .corrected?: return line.practiced || !mustPractise
+            }
+        }
+    }
+
+    /// The next text to summarize, of the same kind and length; returns the
+    /// empty line for your summary.
+    func nextStory(_ id: UUID) -> UUID? {
+        guard let reading = docs.first(where: { $0.id == id })?.reading else { return nil }
+        return startSummary(kind: reading.kind, length: reading.length)
     }
 
     static func name(of kind: Summary.Kind) -> String {
@@ -919,6 +973,27 @@ final class WritingModel: ObservableObject {
     func toggleCollapsed(_ id: UUID) {
         withLine(id) { $0.collapsed.toggle() }
         save()
+    }
+
+    /// Your practice days for the start page, from the practice log: deleting
+    /// a text or a conversation does not take its days away.
+    var streak: Streak { practice.streak() }
+
+    /// Written the moment you practise (see addSpoken / addWritten).
+    @Published private(set) var practice = PracticeLog()
+
+    private func savePractice() { SealedFile.save(practice, to: Paths.practice) }
+
+    /// The days already in your texts, for the first start with the log:
+    /// every spoken answer (a round with a transcript, dated by its text:
+    /// rounds keep no date) and every checked line you wrote.
+    private var streakFromDocs: Streak {
+        let spoken = docs.compactMap { doc in doc.speaking.map { (doc.created, $0) } }
+            .flatMap { created, talk in talk.rounds.filter { !($0.transcript ?? "").isEmpty }.map { _ in created } }
+        let written = docs.filter { $0.speaking == nil }.flatMap { doc in
+            doc.lines.filter { $0.firstCheck != nil }.map { $0.checkedAt ?? doc.created }
+        }
+        return Streak(spoken: spoken, written: written)
     }
 
     /// Every checked line, for the statistics: lines checked before the
@@ -1271,6 +1346,22 @@ struct WritingView: View {
                         .disabled(model.speakingStep[doc.id] != nil || model.recorder.recording != nil)
                         .help(spoken.free ? L("Eine neue Aufnahme startet sofort, im selben Text.")
                                           : L("Die Person reagiert auf deine Antwort und fragt nach."))
+                    }
+                    if doc.speaking == nil, doc.reading != nil, model.summaryDone(doc.id) {
+                        Button {
+                            if let next = model.nextStory(doc.id) {
+                                withAnimation(.spring(duration: 0.4)) { focus = next }
+                            }
+                        } label: {
+                            Label(L("Nächste Geschichte"), systemImage: "book")
+                                .padding(.horizontal, 10).padding(.vertical, 4)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.purple)
+                        .controlSize(.large)
+                        .padding(.horizontal, 40)
+                        .help(L("Die KI schreibt einen neuen Text zum Zusammenfassen, gleiche Art und Länge."))
+                        .transition(.opacity)
                     }
                     // Room below the last line: what you write stays in the
                     // middle of the window, not at its bottom edge.
